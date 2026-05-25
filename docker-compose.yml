@@ -1,0 +1,85 @@
+# =============================================================================
+# CartPulse — local docker compose
+#
+# Credential handling contract:
+#
+#   * This file carries NO credential-like defaults. Every protected value
+#     is referenced via a bare `${VAR}` expression — no `${VAR:-...}`
+#     fallback literals, no embedded passwords/keys.
+#   * The single source of dev defaults lives in `repo/.env.example`.
+#     Docker Compose auto-loads `.env` from the project directory, so
+#     `cp repo/.env.example repo/.env` (or exporting the same variables
+#     in your shell) is all you need before `docker compose up --build`.
+#   * The build also copies `repo/.env.example` into the test image as
+#     `.env` (see `Dockerfile.tests`), so the container always carries a
+#     baseline `.env` with the documented defaults inside.
+#   * `CartPulse.Api.Security.SecretsValidator` runs at startup and
+#     rejects missing / placeholder / known-weak values, so a stale or
+#     empty `.env` still fails fast with an actionable error.
+#   * `CartPulse.Tests/Security/ConfigSecretHygieneTests` statically scans
+#     this file on every CI run to keep it credential-free.
+# =============================================================================
+
+services:
+  api:
+    build:
+      context: ..
+      dockerfile: repo/Dockerfile.api
+    image: cartpulse-api
+    container_name: cartpulse-api
+    environment:
+      - ASPNETCORE_URLS=http://+:3000
+      - ASPNETCORE_ENVIRONMENT=${ASPNETCORE_ENVIRONMENT:-Development}
+      - ConnectionStrings__Default=${CARTPULSE_DB_CONNECTION:-Data Source=/data/cartpulse.db}
+      - Reports__PdfOutputPath=/reports
+      - Auth__DefaultAdminUsername=${CARTPULSE_ADMIN_USERNAME}
+      - Auth__DefaultAnalystUsername=${CARTPULSE_ANALYST_USERNAME}
+      # Protected secrets — values come from `.env` / shell env / a real
+      # secret store. No inline defaults are kept here on purpose.
+      - Auth__DefaultAdminPassword=${CARTPULSE_ADMIN_PASSWORD}
+      - Auth__DefaultAnalystPassword=${CARTPULSE_ANALYST_PASSWORD}
+      - Jwt__Secret=${CARTPULSE_JWT_SECRET}
+      - Encryption__Key=${CARTPULSE_ENC_KEY}
+    ports:
+      - "3000:3000"
+    volumes:
+      - cartpulse-data:/data
+      - cartpulse-reports:/reports
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:3000/api/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 24
+      start_period: 20s
+
+  tests:
+    build:
+      context: ..
+      dockerfile: repo/Dockerfile.tests
+    image: cartpulse-tests
+    container_name: cartpulse-tests
+    depends_on:
+      api:
+        condition: service_healthy
+    environment:
+      - CARTPULSE_BASE_URL=http://api:3000
+      - CARTPULSE_ADMIN_USERNAME=${CARTPULSE_ADMIN_USERNAME}
+      - CARTPULSE_ANALYST_USERNAME=${CARTPULSE_ANALYST_USERNAME}
+      - CARTPULSE_ADMIN_PASSWORD=${CARTPULSE_ADMIN_PASSWORD}
+      - CARTPULSE_ANALYST_PASSWORD=${CARTPULSE_ANALYST_PASSWORD}
+      # Coverlet only instruments the in-process xUnit/bUnit suite.
+      # The (200+) pytest API tests exercise the API over HTTP from a
+      # sibling container, so their work is invisible to coverlet — that
+      # caps the achievable in-process line coverage at ~30% even when the
+      # API itself is exhaustively exercised end-to-end. The threshold
+      # below is sized so a regression in the unit suite still trips the
+      # gate, without giving a false-failure on integration-only paths.
+      - CARTPULSE_COVERAGE_THRESHOLD=25
+      - CARTPULSE_API_HEALTH_TIMEOUT=120
+      - CARTPULSE_SKIP_API_BOOT=1
+    working_dir: /workspace
+    command: ["bash", "repo/scripts/run_tests_in_container.sh"]
+
+volumes:
+  cartpulse-data:
+  cartpulse-reports:

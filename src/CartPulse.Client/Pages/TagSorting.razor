@@ -1,0 +1,110 @@
+@page "/campaigns/tag-sorting"
+@attribute [Microsoft.AspNetCore.Authorization.Authorize]
+@using Microsoft.AspNetCore.Components.Authorization
+@using Microsoft.AspNetCore.Components.Forms
+@using CartPulse.Client.Services
+@using CartPulse.Shared.Dtos.Merchandising
+@inject CampaignClient Client
+
+<PageTitle>CartPulse — Tag Sorting</PageTitle>
+
+<h1 class="cp-page-title">Product Tag Sorting Rules</h1>
+
+<div class="cp-merch-toolbar">
+    <label>Channel filter
+        <input type="text" @bind="_channelFilter" placeholder="(any)" />
+    </label>
+    <button type="button" class="cp-button-secondary" @onclick="LoadAsync" disabled="@_loading">Reload</button>
+</div>
+
+@if (!string.IsNullOrEmpty(_error)) { <div class="cp-error">@_error</div> }
+@if (!string.IsNullOrEmpty(_status)) { <div class="cp-status">@_status</div> }
+
+<table class="cp-table">
+    <thead><tr><th>Channel</th><th>Tag</th><th>Priority</th><th>Direction</th><th>Active</th><th></th></tr></thead>
+    <tbody>
+        @foreach (var r in _rules)
+        {
+            <tr>
+                <td>@r.Channel</td>
+                <td>@r.Tag</td>
+                <td>@r.SortPriority</td>
+                <td>@r.SortDirection</td>
+                <td>@(r.Active ? "yes" : "no")</td>
+                <td>
+                    <AuthorizeView Roles="Admin" Context="adminCtx">
+                        <Authorized>
+                            <button type="button" class="cp-link cp-link-danger" @onclick="() => DeleteAsync(r.Id)">Delete</button>
+                        </Authorized>
+                    </AuthorizeView>
+                </td>
+            </tr>
+        }
+        @if (_rules.Count == 0) { <tr><td colspan="6" class="cp-muted">No tag sort rules.</td></tr> }
+    </tbody>
+</table>
+
+<AuthorizeView Roles="Admin" Context="auth">
+    <Authorized>
+        <h3>New rule</h3>
+        <EditForm Model="@_form" OnValidSubmit="CreateAsync">
+            <DataAnnotationsValidator />
+            <div class="cp-field-row">
+                <div class="cp-field"><label>Channel</label><InputText @bind-Value="_form.Channel" /></div>
+                <div class="cp-field"><label>Tag (Product category)</label><InputText @bind-Value="_form.Tag" /></div>
+                <div class="cp-field"><label>Sort Priority</label><InputNumber @bind-Value="_form.SortPriority" /></div>
+                <div class="cp-field"><label>Direction</label>
+                    <select @bind="_form.SortDirection">
+                        <option value="Asc">Asc</option>
+                        <option value="Desc">Desc</option>
+                    </select>
+                </div>
+            </div>
+            <div class="cp-field"><label><InputCheckbox @bind-Value="_form.Active" /> Active</label></div>
+            <button type="submit" class="cp-button-primary" disabled="@_busy">Create rule</button>
+        </EditForm>
+    </Authorized>
+</AuthorizeView>
+
+@code {
+    private List<TagSortRuleResponse> _rules = new();
+    private string _channelFilter = string.Empty;
+    private bool _loading;
+    private bool _busy;
+    private string? _error;
+    private string? _status;
+    private CreateTagSortRuleRequest _form = new() { Active = true, SortDirection = "Asc" };
+
+    protected override Task OnInitializedAsync() => LoadAsync();
+
+    private async Task LoadAsync()
+    {
+        _loading = true; _error = null; _status = null;
+        try { _rules = await Client.ListTagSortRulesAsync(string.IsNullOrWhiteSpace(_channelFilter) ? null : _channelFilter); }
+        catch (Exception ex) { _error = ex.Message; }
+        finally { _loading = false; }
+    }
+
+    private async Task CreateAsync()
+    {
+        _busy = true; _error = null; _status = null;
+        try
+        {
+            var result = await Client.CreateTagSortRuleAsync(_form);
+            if (result.IsSuccess) { _status = "Rule created."; await LoadAsync(); }
+            else { _error = result.ErrorBody; }
+        }
+        finally { _busy = false; }
+    }
+
+    private async Task DeleteAsync(Guid id)
+    {
+        _busy = true; _error = null;
+        try
+        {
+            if (await Client.DeleteTagSortRuleAsync(id)) { _status = "Rule deleted."; await LoadAsync(); }
+            else { _error = "Delete failed."; }
+        }
+        finally { _busy = false; }
+    }
+}

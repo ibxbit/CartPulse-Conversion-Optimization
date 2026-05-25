@@ -1,0 +1,208 @@
+@using System.Globalization
+@using CartPulse.Client.Services
+@using CartPulse.Shared.Dtos.Notifications
+@using Microsoft.JSInterop
+@implements IAsyncDisposable
+@inject ApiClient Api
+@inject IJSRuntime JS
+
+<div class="cp-bell @(Open ? "open" : "")" @ref="_rootElement">
+    <button type="button" class="cp-bell-button" @onclick="ToggleAsync" title="Notifications">
+        <span class="cp-bell-icon" aria-hidden="true">&#128276;</span>
+        @if (UnreadCount > 0)
+        {
+            <span class="cp-bell-badge">@(UnreadCount > 99 ? "99+" : UnreadCount.ToString())</span>
+        }
+    </button>
+
+    @if (Open)
+    {
+        <div class="cp-bell-panel" role="dialog" aria-label="Notifications">
+            <div class="cp-bell-header">
+                <span>Notifications (@UnreadCount unread of cap @Cap)</span>
+                <button type="button" class="cp-link" @onclick="MarkAllAsync" disabled="@(_busy || UnreadCount == 0)">
+                    Mark all read
+                </button>
+            </div>
+
+            @if (_loading)
+            {
+                <div class="cp-bell-empty">
+                    <span class="cp-spinner cp-spinner-sm" aria-hidden="true"></span> Loading…
+                </div>
+            }
+            else if (Items.Count == 0)
+            {
+                <div class="cp-bell-empty">No unread notifications.</div>
+            }
+            else
+            {
+                <ul class="cp-bell-list">
+                    @foreach (var n in Items)
+                    {
+                        <li class="cp-bell-item severity-@n.Severity.ToString().ToLowerInvariant()">
+                            <div class="cp-bell-item-title">@n.Title</div>
+                            <div class="cp-bell-item-body">@n.Body</div>
+                            <div class="cp-bell-item-meta">
+                                <span>@n.CreatedAtServerLocal</span>
+                                <button type="button" class="cp-link" @onclick="() => MarkOneAsync(n.Id)" disabled="@_busy">
+                                    Mark read
+                                </button>
+                            </div>
+                        </li>
+                    }
+                </ul>
+            }
+        </div>
+    }
+</div>
+
+@code {
+    [Parameter] public TimeSpan PollInterval { get; set; } = TimeSpan.FromSeconds(60);
+
+    public bool Open { get; private set; }
+    public int UnreadCount { get; private set; }
+    public int Cap { get; private set; }
+    public IReadOnlyList<NotificationResponse> Items { get; private set; } = Array.Empty<NotificationResponse>();
+
+    private bool _loading;
+    private bool _busy;
+    private CancellationTokenSource? _cts;
+    private Task? _pollTask;
+    private ElementReference _rootElement;
+    private DotNetObjectReference<NotificationBell>? _selfRef;
+    private string? _outsideClickRegistrationId;
+
+    protected override void OnInitialized()
+    {
+        _cts = new CancellationTokenSource();
+        _pollTask = Task.Run(() => PollLoopAsync(_cts.Token));
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender)
+        {
+            // Register a single document-level mousedown listener that fires
+            // OnOutsideClick when the user clicks anywhere outside the bell
+            // root. Without this, the panel stayed open until the bell button
+            // was clicked again, which is the issue the reviewer flagged.
+            _selfRef = DotNetObjectReference.Create(this);
+            try
+            {
+                _outsideClickRegistrationId = await JS.InvokeAsync<string>(
+                    "cartpulseRegisterOutsideClick",
+                    _rootElement,
+                    _selfRef,
+                    nameof(OnOutsideClick));
+            }
+            catch
+            {
+                // JS interop may be unavailable in certain prerender / test
+                // scenarios; outside-click dismissal then degrades gracefully.
+            }
+        }
+    }
+
+    [JSInvokable]
+    public Task OnOutsideClick()
+    {
+        if (!Open) return Task.CompletedTask;
+        Open = false;
+        return InvokeAsync(StateHasChanged);
+    }
+
+    private async Task PollLoopAsync(CancellationToken token)
+    {
+        try
+        {
+            await RefreshAsync(token);
+            while (!token.IsCancellationRequested)
+            {
+                try { await Task.Delay(PollInterval, token); }
+                catch (TaskCanceledException) { break; }
+                await RefreshAsync(token);
+            }
+        }
+        catch (TaskCanceledException) { }
+    }
+
+    public async Task RefreshAsync(CancellationToken token = default)
+    {
+        try
+        {
+            var result = await Api.GetNotificationsAsync(unreadOnly: true, take: 100, ct: token);
+            if (result.IsSuccess && result.Value is not null)
+            {
+                Items = result.Value.Items;
+                UnreadCount = result.Value.UnreadCount;
+                Cap = result.Value.UnreadCap;
+                await InvokeAsync(StateHasChanged);
+            }
+        }
+        catch
+        {
+            // best-effort polling
+        }
+    }
+
+    private async Task ToggleAsync()
+    {
+        Open = !Open;
+        if (Open)
+        {
+            _loading = Items.Count == 0;
+            await RefreshAsync();
+            _loading = false;
+            StateHasChanged();
+        }
+    }
+
+    private async Task MarkOneAsync(Guid id)
+    {
+        _busy = true;
+        try
+        {
+            await Api.MarkNotificationReadAsync(id);
+            await RefreshAsync();
+        }
+        finally
+        {
+            _busy = false;
+            StateHasChanged();
+        }
+    }
+
+    private async Task MarkAllAsync()
+    {
+        _busy = true;
+        try
+        {
+            await Api.MarkAllNotificationsReadAsync();
+            await RefreshAsync();
+        }
+        finally
+        {
+            _busy = false;
+            StateHasChanged();
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        _cts?.Cancel();
+        _cts?.Dispose();
+        if (!string.IsNullOrEmpty(_outsideClickRegistrationId))
+        {
+            try
+            {
+                await JS.InvokeVoidAsync("cartpulseUnregisterOutsideClick", _outsideClickRegistrationId);
+            }
+            catch
+            {
+                // The JS runtime may be torn down before Dispose; ignore.
+            }
+        }
+        _selfRef?.Dispose();
+    }
+}

@@ -1,0 +1,36 @@
+@page "/admin"
+@attribute [Microsoft.AspNetCore.Authorization.Authorize(Roles = "Admin")]
+@using Microsoft.AspNetCore.Components.Routing
+
+@* Landing page for /admin. The menu (MenuPermissionService) exposes /admin as
+   a top-level node with children; without this page, navigating there
+   produces the "404 — Page not found" the reviewer saw. *@
+
+<PageTitle>CartPulse — Administration</PageTitle>
+
+<h1 class="cp-page-title">Administration</h1>
+
+<p class="cp-muted">Choose an administration area.</p>
+
+<div class="cp-card-grid">
+    <NavLink class="cp-card-link" href="admin/users">
+        <h3>Users</h3>
+        <p>Add, deactivate, and reset operator accounts.</p>
+    </NavLink>
+    <NavLink class="cp-card-link" href="admin/rules">
+        <h3>Abandonment Rules</h3>
+        <p>Define cart-value and idle-time thresholds that tag sessions.</p>
+    </NavLink>
+    <NavLink class="cp-card-link" href="admin/audit">
+        <h3>Audit Log</h3>
+        <p>Inspect operator actions and security events.</p>
+    </NavLink>
+    <NavLink class="cp-card-link" href="admin/notifications">
+        <h3>Notifications</h3>
+        <p>Review the alert feed and the dedupe windows applied to it.</p>
+    </NavLink>
+    <NavLink class="cp-card-link" href="admin/versions">
+        <h3>Configuration Versions</h3>
+        <p>View and roll back configuration changes.</p>
+    </NavLink>
+</div>

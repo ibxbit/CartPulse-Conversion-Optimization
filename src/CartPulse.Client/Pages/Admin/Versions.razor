@@ -1,0 +1,165 @@
+@page "/admin/versions"
+@attribute [Microsoft.AspNetCore.Authorization.Authorize(Roles = "Admin")]
+@using CartPulse.Client.Components
+@using CartPulse.Client.Services
+@using CartPulse.Shared.Dtos.Versions
+@inject AdminClient Client
+
+<PageTitle>CartPulse — Configuration Versions</PageTitle>
+
+<h1 class="cp-page-title">Configuration Versions</h1>
+
+<div class="cp-merch-toolbar">
+    <label>Entity Type
+        <input type="text" @bind="_entityType" placeholder="e.g. Campaign / Coupon / Intervention" />
+    </label>
+    <label>Entity Id
+        <input type="text" @bind="_entityId" placeholder="GUID (optional)" />
+    </label>
+    <label>Take
+        <input type="number" min="1" max="500" @bind="_take" style="width: 80px" />
+    </label>
+    <button type="button" class="cp-button-primary" @onclick="LoadAsync" disabled="@_loading">
+        @(_loading ? "Loading…" : "Search")
+    </button>
+</div>
+
+@if (!string.IsNullOrEmpty(_error)) { <div class="cp-error">@_error</div> }
+@if (!string.IsNullOrEmpty(_status)) { <div class="cp-status">@_status</div> }
+
+<div class="cp-merch-grid cp-merch-grid-wide">
+    <div class="cp-merch-list">
+        @if (_versions.Count == 0)
+        {
+            <div class="cp-muted">No version snapshots match.</div>
+        }
+        else
+        {
+            <ul class="cp-list cp-list-compact">
+                @foreach (var v in _versions)
+                {
+                    <li class="@(_selected?.Id == v.Id ? "selected" : null)" @onclick="() => SelectAsync(v)">
+                        <div><strong>@v.EntityType</strong> <span class="cp-mono">@v.EntityId.Substring(0, Math.Min(8, v.EntityId.Length))</span></div>
+                        <div class="cp-muted">@v.ChangedAtServerLocal · @(v.Note ?? "(no note)")</div>
+                    </li>
+                }
+            </ul>
+        }
+    </div>
+
+    <div class="cp-merch-edit">
+        @if (_selected is null)
+        {
+            <div class="cp-muted">Select a version to view its diff and restore options.</div>
+        }
+        else
+        {
+            <h3>Diff: @_selected.EntityType / @_selected.EntityId</h3>
+            <div class="cp-preview-meta">
+                Current: <span class="cp-mono">@_selected.Id.ToString().Substring(0, 8)</span>
+                @(_diff is not null && _diff.PreviousVersionId.HasValue ? $" · Previous: {_diff.PreviousVersionId.Value.ToString().Substring(0, 8)}" : " · No earlier version")
+            </div>
+
+            @if (_diff is null)
+            {
+                <div class="cp-muted">Loading diff…</div>
+            }
+            else if (_diff.Entries.Count == 0)
+            {
+                <div class="cp-muted">No differences from the previous version.</div>
+            }
+            else
+            {
+                <table class="cp-table">
+                    <thead><tr><th>Path</th><th>Op</th><th>Before</th><th>After</th></tr></thead>
+                    <tbody>
+                        @foreach (var entry in _diff.Entries)
+                        {
+                            <tr>
+                                <td class="cp-mono">@entry.Path</td>
+                                <td><span class="cp-tag @(entry.Op == "added" ? "ok" : "muted")">@entry.Op</span></td>
+                                <td class="cp-mono cp-truncate">@(entry.Before?.ToJsonString() ?? "—")</td>
+                                <td class="cp-mono cp-truncate">@(entry.After?.ToJsonString() ?? "—")</td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            }
+
+            <div class="cp-modal-buttons">
+                <button type="button" class="cp-button-secondary cp-button-danger" @onclick="StartRestore" disabled="@_busy">
+                    Restore this version
+                </button>
+            </div>
+        }
+    </div>
+</div>
+
+<ConfirmationModal @ref="_modal"
+                   Title="Restore configuration to this version?"
+                   Description="The selected snapshot will be applied as the new current state. The change is itself recorded as a fresh version."
+                   ActionSignature="versions.revert"
+                   ConfirmLabel="Restore"
+                   OnConfirmed="HandleRestoreConfirmedAsync" />
+
+@code {
+    private string _entityType = string.Empty;
+    private string _entityId = string.Empty;
+    private int _take = 100;
+
+    private List<VersionSummary> _versions = new();
+    private VersionSummary? _selected;
+    private VersionDiffResponse? _diff;
+
+    private bool _loading;
+    private bool _busy;
+    private string? _error;
+    private string? _status;
+
+    private ConfirmationModal _modal = null!;
+
+    protected override Task OnInitializedAsync() => LoadAsync();
+
+    private async Task LoadAsync()
+    {
+        _loading = true; _error = null; _status = null;
+        try
+        {
+            _versions = await Client.ListVersionsAsync(
+                string.IsNullOrWhiteSpace(_entityType) ? null : _entityType,
+                string.IsNullOrWhiteSpace(_entityId) ? null : _entityId,
+                _take);
+            _selected = null;
+            _diff = null;
+        }
+        catch (Exception ex) { _error = ex.Message; }
+        finally { _loading = false; }
+    }
+
+    private async Task SelectAsync(VersionSummary v)
+    {
+        _selected = v;
+        _diff = null;
+        try { _diff = await Client.GetDiffAsync(v.Id); }
+        catch (Exception ex) { _error = ex.Message; }
+    }
+
+    private void StartRestore() { if (_selected is not null) _modal.Show(); }
+
+    private async Task HandleRestoreConfirmedAsync(string token)
+    {
+        if (_selected is null) return;
+        _busy = true; _error = null;
+        try
+        {
+            var result = await Client.RevertAsync(_selected.Id, token, "Restored from Admin Versions hub");
+            if (result.IsSuccess && result.Value is not null)
+            {
+                _status = $"Reverted to version {_selected.Id.ToString().Substring(0, 8)} — applied={result.Value.Applied} reason={result.Value.Reason ?? "—"}";
+                await LoadAsync();
+            }
+            else { _error = $"Restore failed: {result.ErrorBody}"; }
+        }
+        finally { _busy = false; }
+    }
+}

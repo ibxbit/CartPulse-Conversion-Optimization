@@ -1,0 +1,241 @@
+@page "/campaigns"
+@attribute [Microsoft.AspNetCore.Authorization.Authorize]
+@using Microsoft.AspNetCore.Components.Authorization
+@using Microsoft.AspNetCore.Components.Forms
+@using CartPulse.Client.Components
+@using CartPulse.Client.Services
+@using CartPulse.Shared.Dtos.Merchandising
+@using CartPulse.Shared.Dtos.Versions
+@inject CampaignClient Client
+
+<PageTitle>CartPulse — Campaigns</PageTitle>
+
+<h1 class="cp-page-title">Campaigns &amp; Merchandising</h1>
+
+@if (!string.IsNullOrEmpty(_error)) { <div class="cp-error">@_error</div> }
+@if (!string.IsNullOrEmpty(_status)) { <div class="cp-status">@_status</div> }
+
+<div class="cp-merch-grid">
+    <div class="cp-merch-list">
+        <div class="cp-merch-toolbar">
+            <h3>Active &amp; archived</h3>
+            <button type="button" class="cp-button-secondary" @onclick="LoadAsync" disabled="@_loading">Refresh</button>
+        </div>
+        @if (_loading)
+        {
+            <div class="cp-muted">Loading…</div>
+        }
+        else if (_campaigns.Count == 0)
+        {
+            <div class="cp-muted">No campaigns yet.</div>
+        }
+        else
+        {
+            <ul class="cp-list">
+                @foreach (var c in _campaigns)
+                {
+                    <li class="@(_selected?.Id == c.Id ? "selected" : null)" @onclick="() => SelectAsync(c)">
+                        <strong>@c.Name</strong>
+                        <span class="cp-tag @(c.Active ? "ok" : "muted")">@(c.Active ? "active" : "inactive")</span>
+                        <div class="cp-muted">@c.StartUtc:@(":")mm → @c.EndUtc:@(":")mm UTC</div>
+                    </li>
+                }
+            </ul>
+        }
+    </div>
+
+    <div class="cp-merch-edit">
+        <AuthorizeView Roles="Admin" Context="auth">
+            <Authorized>
+                <h3>@(_selected is null ? "New Campaign" : "Edit Campaign")</h3>
+                <EditForm Model="@_form" OnValidSubmit="SaveAsync">
+                    <DataAnnotationsValidator />
+                    <div class="cp-field">
+                        <label>Name</label>
+                        <InputText @bind-Value="_form.Name" />
+                        <ValidationMessage For="@(() => _form.Name)" />
+                    </div>
+                    <div class="cp-field">
+                        <label>Description</label>
+                        <InputTextArea @bind-Value="_form.Description" />
+                    </div>
+                    <div class="cp-field-row">
+                        <div class="cp-field">
+                            <label>Starts (UTC)</label>
+                            <InputDate @bind-Value="_form.StartUtc" />
+                        </div>
+                        <div class="cp-field">
+                            <label>Ends (UTC)</label>
+                            <InputDate @bind-Value="_form.EndUtc" />
+                        </div>
+                    </div>
+                    <div class="cp-field">
+                        <label><InputCheckbox @bind-Value="_form.Active" /> Active</label>
+                    </div>
+                    <div class="cp-modal-buttons">
+                        <button type="button" class="cp-button-secondary" @onclick="ResetForm">New</button>
+                        @if (_selected is not null)
+                        {
+                            <button type="button" class="cp-button-secondary cp-button-danger" @onclick="DeleteAsync" disabled="@_busy">Delete</button>
+                        }
+                        <button type="submit" class="cp-button-primary" disabled="@_busy">
+                            @(_selected is null ? "Create" : "Save")
+                        </button>
+                    </div>
+                </EditForm>
+            </Authorized>
+            <NotAuthorized>
+                <div class="cp-muted">Read-only view — Admin role required to edit campaigns.</div>
+            </NotAuthorized>
+        </AuthorizeView>
+
+        @if (_selected is not null)
+        {
+            <h3 style="margin-top:18px">Version History</h3>
+            @if (_versions.Count == 0)
+            {
+                <div class="cp-muted">No snapshots recorded for this campaign.</div>
+            }
+            else
+            {
+                <ul class="cp-list cp-list-compact">
+                    @foreach (var v in _versions)
+                    {
+                        <li>
+                            <span class="cp-mono">@v.Id.ToString().Substring(0,8)</span>
+                            @v.ChangedAtServerLocal
+                            @if (!string.IsNullOrEmpty(v.Note)) { <span class="cp-muted">— @v.Note</span> }
+                            <AuthorizeView Roles="Admin" Context="adminCtx">
+                                <Authorized>
+                                    <button type="button" class="cp-link" @onclick="() => InitiateRestore(v)">Restore</button>
+                                </Authorized>
+                            </AuthorizeView>
+                        </li>
+                    }
+                </ul>
+            }
+        }
+    </div>
+</div>
+
+<ConfirmationModal @ref="_modal"
+                   Title="Restore previous campaign version?"
+                   Description="This will revert the campaign configuration to the selected snapshot."
+                   ActionSignature="versions.revert"
+                   ConfirmLabel="Restore"
+                   OnConfirmed="HandleRestoreConfirmedAsync"
+                   OnCancelled="HandleRestoreCancelled" />
+
+@code {
+    private List<CampaignResponse> _campaigns = new();
+    private CampaignResponse? _selected;
+    private CreateCampaignRequest _form = NewForm();
+    private List<VersionSummary> _versions = new();
+    private VersionSummary? _pendingRestore;
+    private bool _loading;
+    private bool _busy;
+    private string? _error;
+    private string? _status;
+    private ConfirmationModal _modal = null!;
+
+    protected override Task OnInitializedAsync() => LoadAsync();
+
+    private async Task LoadAsync()
+    {
+        _loading = true; _error = null; _status = null;
+        try { _campaigns = await Client.ListCampaignsAsync(); }
+        catch (Exception ex) { _error = ex.Message; }
+        finally { _loading = false; }
+    }
+
+    private async Task SelectAsync(CampaignResponse c)
+    {
+        _selected = c;
+        _form = new CreateCampaignRequest
+        {
+            Name = c.Name,
+            Description = c.Description,
+            StartUtc = c.StartUtc,
+            EndUtc = c.EndUtc,
+            Active = c.Active
+        };
+        try { _versions = await Client.ListVersionsAsync("Campaign", c.Id.ToString()); }
+        catch { _versions = new List<VersionSummary>(); }
+    }
+
+    private void ResetForm() { _selected = null; _form = NewForm(); _versions = new(); }
+
+    private async Task SaveAsync()
+    {
+        _busy = true; _error = null; _status = null;
+        try
+        {
+            if (_selected is null)
+            {
+                var result = await Client.CreateCampaignAsync(_form);
+                if (result.IsSuccess) { _status = "Campaign created."; ResetForm(); await LoadAsync(); }
+                else _error = result.ErrorBody;
+            }
+            else
+            {
+                var update = new UpdateCampaignRequest
+                {
+                    Name = _form.Name,
+                    Description = _form.Description,
+                    StartUtc = _form.StartUtc,
+                    EndUtc = _form.EndUtc,
+                    Active = _form.Active
+                };
+                var result = await Client.UpdateCampaignAsync(_selected.Id, update);
+                if (result.IsSuccess) { _status = "Campaign updated."; await LoadAsync(); }
+                else _error = result.ErrorBody;
+            }
+        }
+        finally { _busy = false; }
+    }
+
+    private async Task DeleteAsync()
+    {
+        if (_selected is null) return;
+        _busy = true; _error = null;
+        try
+        {
+            if (await Client.DeleteCampaignAsync(_selected.Id))
+            {
+                _status = "Campaign deleted.";
+                ResetForm();
+                await LoadAsync();
+            }
+            else { _error = "Delete failed."; }
+        }
+        finally { _busy = false; }
+    }
+
+    private void InitiateRestore(VersionSummary v) { _pendingRestore = v; _modal.Show(); }
+    private void HandleRestoreCancelled() { _pendingRestore = null; }
+
+    private async Task HandleRestoreConfirmedAsync(string token)
+    {
+        if (_pendingRestore is null) return;
+        _busy = true; _error = null;
+        try
+        {
+            var result = await Client.RevertAsync(_pendingRestore.Id, token, "Restored from Campaigns hub");
+            if (result.IsSuccess && result.Value is not null)
+            {
+                _status = $"Reverted to {_pendingRestore.Id.ToString().Substring(0,8)} (applied={result.Value.Applied}).";
+                await LoadAsync();
+            }
+            else { _error = $"Restore failed: {result.ErrorBody}"; }
+        }
+        finally { _busy = false; _pendingRestore = null; }
+    }
+
+    private static CreateCampaignRequest NewForm() => new()
+    {
+        Name = string.Empty,
+        StartUtc = DateTime.UtcNow.Date,
+        EndUtc = DateTime.UtcNow.Date.AddDays(7),
+        Active = true
+    };
+}

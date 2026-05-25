@@ -1,0 +1,56 @@
+@using System.Globalization
+@using CartPulse.Shared.Dtos.Dashboard
+
+<div class="cp-chart-card">
+    <h3 class="cp-chart-title">Top Abandoned Products</h3>
+    @if (Items.Count == 0)
+    {
+        <div class="cp-chart-empty">No products with computed abandonment rates yet.</div>
+    }
+    else
+    {
+        <svg viewBox="0 0 @ViewBoxWidth @ViewBoxHeight" class="cp-svg-chart" role="img" aria-label="Top abandoned products bar chart">
+            @{ var maxRate = MaxRate(); }
+            @for (var i = 0; i < Items.Count; i++)
+            {
+                var item = Items[i];
+                var ratePct = (double)(item.AbandonmentRate * 100m);
+                var bar = maxRate > 0 ? (ratePct / maxRate) * BarMaxWidth : 0;
+                var y = TopPad + i * RowHeight;
+
+                <g>
+                    <text x="0" y="@(y + 14)" class="cp-svg-label">@Truncate(item.Sku, 14)</text>
+                    <rect x="@LabelWidth" y="@y" width="@BarMaxWidth.ToString(CultureInfo.InvariantCulture)" height="18" rx="3" class="cp-svg-track" />
+                    <rect x="@LabelWidth" y="@y" width="@bar.ToString("F2", CultureInfo.InvariantCulture)" height="18" rx="3" class="cp-svg-bar-danger" />
+                    <text x="@(LabelWidth + BarMaxWidth + 6)" y="@(y + 14)" class="cp-svg-value">@ratePct.ToString("F1", CultureInfo.InvariantCulture)%</text>
+                </g>
+            }
+        </svg>
+    }
+</div>
+
+@code {
+    private const int LabelWidth = 110;
+    private const int BarMaxWidth = 230;
+    private const int RowHeight = 24;
+    private const int TopPad = 6;
+    private const int RightPad = 60;
+    private const int ViewBoxWidth = LabelWidth + BarMaxWidth + RightPad;
+    private int ViewBoxHeight => TopPad + Items.Count * RowHeight + 6;
+
+    [Parameter] public IReadOnlyList<TopAbandonedItem> Items { get; set; } = Array.Empty<TopAbandonedItem>();
+
+    private double MaxRate()
+    {
+        var max = 0d;
+        foreach (var i in Items)
+        {
+            var v = (double)(i.AbandonmentRate * 100m);
+            if (v > max) max = v;
+        }
+        return max == 0 ? 1d : max;
+    }
+
+    private static string Truncate(string s, int len) =>
+        string.IsNullOrEmpty(s) ? string.Empty : (s.Length <= len ? s : s.Substring(0, len - 1) + "…");
+}

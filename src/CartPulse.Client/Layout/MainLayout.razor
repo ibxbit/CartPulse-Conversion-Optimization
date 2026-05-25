@@ -1,0 +1,159 @@
+@inherits LayoutComponentBase
+@using System.Security.Claims
+@using Microsoft.AspNetCore.Components
+@using Microsoft.AspNetCore.Components.Authorization
+@using Microsoft.AspNetCore.Components.Routing
+@using CartPulse.Client.Auth
+@using CartPulse.Client.Components
+@using CartPulse.Client.Services
+@inject AuthenticationStateProvider AuthStateProvider
+@inject JwtAuthenticationStateProvider JwtAuth
+@inject ApiClient Api
+@inject NavigationManager Navigation
+@implements IDisposable
+
+@if (!_authChecked)
+{
+    <div class="cp-bootstrap" role="status" aria-live="polite">
+        <div class="cp-spinner" aria-hidden="true"></div>
+        <div>Loading CartPulse…</div>
+    </div>
+}
+else if (!_isAuthenticated)
+{
+    <main class="cp-anonymous-shell">
+        @Body
+    </main>
+}
+else
+{
+    <div class="cp-shell">
+        <header class="cp-topbar">
+            <div class="cp-brand">
+                <span class="cp-brand-mark">CP</span>
+                <span class="cp-brand-name">CartPulse</span>
+            </div>
+            <div class="cp-topbar-spacer"></div>
+            <NotificationBell />
+            <div class="cp-user">
+                <span class="cp-user-name">@_userName</span>
+                <span class="cp-user-role">@_userRole</span>
+                <button type="button" class="cp-button-secondary" @onclick="LogoutAsync">Sign out</button>
+            </div>
+        </header>
+
+        <div class="cp-body">
+            <nav class="cp-sidemenu" aria-label="Primary">
+                @if (_menu is null)
+                {
+                    <div class="cp-menu-empty">
+                        <span class="cp-spinner cp-spinner-sm" aria-hidden="true"></span> Loading menu…
+                    </div>
+                }
+                else
+                {
+                    <ul class="cp-menu">
+                        @foreach (var item in _menu.Items)
+                        {
+                            @MenuLink(item)
+                        }
+                    </ul>
+                }
+            </nav>
+
+            <main class="cp-content">
+                @Body
+            </main>
+        </div>
+    </div>
+}
+
+@code {
+    private bool _authChecked;
+    private bool _isAuthenticated;
+    private string? _userName;
+    private string? _userRole;
+    private ClientMenuResponse? _menu;
+    private CancellationTokenSource? _cts;
+
+    protected override async Task OnInitializedAsync()
+    {
+        AuthStateProvider.AuthenticationStateChanged += HandleAuthStateChanged;
+        await ApplyStateAsync(await AuthStateProvider.GetAuthenticationStateAsync());
+    }
+
+    private void HandleAuthStateChanged(Task<AuthenticationState> task)
+    {
+        _ = InvokeAsync(async () =>
+        {
+            var state = await task;
+            await ApplyStateAsync(state);
+            StateHasChanged();
+        });
+    }
+
+    private async Task ApplyStateAsync(AuthenticationState state)
+    {
+        var user = state.User;
+        _isAuthenticated = user.Identity?.IsAuthenticated == true;
+        _authChecked = true;
+
+        if (_isAuthenticated)
+        {
+            _userName = user.FindFirst(ClaimTypes.Name)?.Value ?? "user";
+            _userRole = user.FindFirst(ClaimTypes.Role)?.Value;
+            _cts?.Cancel();
+            _cts = new CancellationTokenSource();
+            try
+            {
+                _menu = await Api.GetMenuAsync(_cts.Token);
+            }
+            catch
+            {
+                _menu = null;
+            }
+        }
+        else
+        {
+            _menu = null;
+            _userName = null;
+            _userRole = null;
+        }
+    }
+
+    private RenderFragment MenuLink(ClientMenuItem item) => __builder =>
+    {
+        <li class="cp-menu-item">
+            <NavLink class="cp-menu-link" href="@item.Path" Match="@NavLinkMatch.Prefix">
+                @item.Label
+            </NavLink>
+            @if (item.Children is { Count: > 0 })
+            {
+                <ul class="cp-submenu">
+                    @foreach (var child in item.Children)
+                    {
+                        <li>
+                            <NavLink class="cp-submenu-link" href="@child.Path" Match="@NavLinkMatch.Prefix">
+                                @child.Label
+                            </NavLink>
+                        </li>
+                    }
+                </ul>
+            }
+        </li>
+    };
+
+    private async Task LogoutAsync()
+    {
+        await Api.LogoutAsync();
+        await JwtAuth.SignOutAsync();
+        Navigation.NavigateTo("login", replace: true);
+    }
+
+    public void Dispose()
+    {
+        AuthStateProvider.AuthenticationStateChanged -= HandleAuthStateChanged;
+        _cts?.Cancel();
+        _cts?.Dispose();
+    }
+}

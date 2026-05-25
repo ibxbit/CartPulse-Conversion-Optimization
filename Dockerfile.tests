@@ -1,0 +1,34 @@
+FROM mcr.microsoft.com/dotnet/sdk:8.0
+
+ENV DOTNET_NOLOGO=1 \
+    DOTNET_CLI_TELEMETRY_OPTOUT=1 \
+    DOTNET_SKIP_FIRST_TIME_EXPERIENCE=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        python3 \
+        python3-pip \
+        python3-venv \
+        curl \
+        ca-certificates \
+        bc \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /workspace
+COPY . /workspace
+
+# Credential-handling rule: docker-compose.yml carries no defaults.
+# Bake the committed `.env.example` template into the image as `.env`
+# so the test container always has a baseline `.env` with safe dev
+# defaults available inside, without committing credentials to the
+# compose manifest. SecretsValidator still rejects placeholder or
+# weak values at runtime.
+RUN if [ -f repo/.env.example ]; then cp repo/.env.example repo/.env; fi
+
+RUN python3 -m pip install --break-system-packages --no-cache-dir -r repo/requirements.txt \
+    && chmod +x repo/run_tests.sh repo/scripts/run_tests_in_container.sh \
+    && dotnet restore repo/CartPulse.sln
+
+CMD ["bash", "repo/scripts/run_tests_in_container.sh"]

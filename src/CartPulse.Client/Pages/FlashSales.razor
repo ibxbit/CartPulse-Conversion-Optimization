@@ -1,0 +1,145 @@
+@page "/campaigns/flash-sales"
+@attribute [Microsoft.AspNetCore.Authorization.Authorize]
+@using Microsoft.AspNetCore.Components.Authorization
+@using Microsoft.AspNetCore.Components.Forms
+@using CartPulse.Client.Services
+@using CartPulse.Shared.Dtos.Merchandising
+@inject CampaignClient Client
+
+<PageTitle>CartPulse — Flash Sales</PageTitle>
+
+<h1 class="cp-page-title">Flash Sale Wizard</h1>
+
+<div class="cp-merch-toolbar">
+    <label>Campaign
+        <select @bind="_campaignFilter">
+            <option value="">All campaigns</option>
+            @foreach (var c in _campaigns) { <option value="@c.Id">@c.Name</option> }
+        </select>
+    </label>
+    <label>
+        <input type="checkbox" @bind="_activeOnly" /> Active window only
+    </label>
+    <button type="button" class="cp-button-secondary" @onclick="LoadAsync" disabled="@_loading">Reload</button>
+</div>
+
+@if (!string.IsNullOrEmpty(_error)) { <div class="cp-error">@_error</div> }
+@if (!string.IsNullOrEmpty(_status)) { <div class="cp-status">@_status</div> }
+
+<table class="cp-table">
+    <thead><tr><th>Product</th><th>Reserved</th><th>Sale Price</th><th>Window (UTC)</th><th></th></tr></thead>
+    <tbody>
+        @foreach (var s in _sales)
+        {
+            <tr>
+                <td>@s.ProductSku</td>
+                <td>@s.ReservedStockQuantity</td>
+                <td>$@s.SalePriceUsd.ToString("F2")</td>
+                <td class="cp-mono">@s.StartUtc.ToString("yyyy-MM-dd HH:mm") → @s.EndUtc.ToString("yyyy-MM-dd HH:mm")</td>
+                <td>
+                    <AuthorizeView Roles="Admin" Context="adminCtx">
+                        <Authorized>
+                            <button type="button" class="cp-link cp-link-danger" @onclick="() => DeleteAsync(s.Id)">Delete (returns @s.ReservedStockQuantity to stock)</button>
+                        </Authorized>
+                    </AuthorizeView>
+                </td>
+            </tr>
+        }
+        @if (_sales.Count == 0) { <tr><td colspan="5" class="cp-muted">No flash sales.</td></tr> }
+    </tbody>
+</table>
+
+<AuthorizeView Roles="Admin" Context="auth">
+    <Authorized>
+        <h3>New flash sale</h3>
+        <div class="cp-callout">
+            <strong>Inventory isolation:</strong> when this sale is created, <em>@(_form.ReservedStockQuantity)</em> units will be deducted from the underlying product's stock and reserved exclusively for the sale window. Deleting the sale returns the reserved stock to the product.
+        </div>
+
+        <EditForm Model="@_form" OnValidSubmit="CreateAsync">
+            <DataAnnotationsValidator />
+            <div class="cp-field-row">
+                <div class="cp-field"><label>Campaign</label>
+                    <select @bind="_form.CampaignId">
+                        @foreach (var c in _campaigns) { <option value="@c.Id">@c.Name</option> }
+                    </select>
+                </div>
+                <div class="cp-field"><label>Product Id</label><InputText @bind-Value="_productIdInput" /></div>
+                <div class="cp-field"><label>Reserved Stock</label><InputNumber @bind-Value="_form.ReservedStockQuantity" /></div>
+                <div class="cp-field"><label>Sale Price (USD)</label><InputNumber @bind-Value="_form.SalePriceUsd" step="0.01" /></div>
+            </div>
+            <div class="cp-field-row">
+                <div class="cp-field"><label>Starts (UTC)</label><InputDate @bind-Value="_form.StartUtc" /></div>
+                <div class="cp-field"><label>Ends (UTC)</label><InputDate @bind-Value="_form.EndUtc" /></div>
+            </div>
+            <button type="submit" class="cp-button-primary" disabled="@_busy">Create flash sale</button>
+        </EditForm>
+    </Authorized>
+    <NotAuthorized>
+        <div class="cp-muted">Read-only view — Admin role required to create flash sales.</div>
+    </NotAuthorized>
+</AuthorizeView>
+
+@code {
+    private List<CampaignResponse> _campaigns = new();
+    private List<FlashSaleResponse> _sales = new();
+    private string _campaignFilter = string.Empty;
+    private bool _activeOnly = false;
+    private bool _loading;
+    private bool _busy;
+    private string? _error;
+    private string? _status;
+
+    private CreateFlashSaleRequest _form = new()
+    {
+        ReservedStockQuantity = 1,
+        SalePriceUsd = 0m,
+        StartUtc = DateTime.UtcNow.Date,
+        EndUtc = DateTime.UtcNow.Date.AddDays(1)
+    };
+    private string _productIdInput = string.Empty;
+
+    protected override async Task OnInitializedAsync()
+    {
+        _campaigns = await Client.ListCampaignsAsync();
+        if (_campaigns.Count > 0) _form.CampaignId = _campaigns[0].Id;
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        _loading = true; _error = null; _status = null;
+        try
+        {
+            Guid? campaignId = Guid.TryParse(_campaignFilter, out var g) ? g : null;
+            _sales = await Client.ListFlashSalesAsync(campaignId, _activeOnly);
+        }
+        catch (Exception ex) { _error = ex.Message; }
+        finally { _loading = false; }
+    }
+
+    private async Task CreateAsync()
+    {
+        if (!Guid.TryParse(_productIdInput, out var pid)) { _error = "Product Id must be a GUID."; return; }
+        _form.ProductId = pid;
+        _busy = true; _error = null; _status = null;
+        try
+        {
+            var result = await Client.CreateFlashSaleAsync(_form);
+            if (result.IsSuccess) { _status = "Flash sale created; reserved stock isolated."; await LoadAsync(); }
+            else { _error = result.ErrorBody; }
+        }
+        finally { _busy = false; }
+    }
+
+    private async Task DeleteAsync(Guid id)
+    {
+        _busy = true; _error = null;
+        try
+        {
+            if (await Client.DeleteFlashSaleAsync(id)) { _status = "Flash sale deleted; reserved stock returned."; await LoadAsync(); }
+            else { _error = "Delete failed."; }
+        }
+        finally { _busy = false; }
+    }
+}

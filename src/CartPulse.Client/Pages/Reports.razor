@@ -1,0 +1,192 @@
+@page "/reports"
+@attribute [Microsoft.AspNetCore.Authorization.Authorize]
+@using CartPulse.Client.Components
+@using CartPulse.Client.Services
+@using CartPulse.Shared.Dtos.Reports
+@using Microsoft.JSInterop
+@inject ReportClient Client
+@inject NavigationManager Nav
+@inject IJSRuntime JS
+
+<PageTitle>CartPulse — Reporting Center</PageTitle>
+
+<h1 class="cp-page-title">Reporting Center</h1>
+
+<div class="cp-merch-edit">
+    <h3>Filters</h3>
+    <ReportFilterForm Filter="@_filter" Busy="@_busy" OnSubmit="ExportAsync" SubmitLabel="Export PDF" />
+
+    <div class="cp-callout">
+        <div><strong>Estimated charts:</strong> @_estimate.Min – @_estimate.Max (server caps at @ReportClient.ChartCap).</div>
+        @if (_estimate.Max > ReportClient.ChartCap)
+        {
+            <div class="cp-error-inline">Estimate exceeds the @ReportClient.ChartCap-chart cap; the PDF will render the first @ReportClient.ChartCap in deterministic order and a warning will be returned.</div>
+        }
+    </div>
+</div>
+
+@if (!string.IsNullOrEmpty(_error)) { <div class="cp-error">@_error</div> }
+
+@if (_latest is not null)
+{
+    <div class="cp-merch-edit" style="margin-top: 16px;">
+        <h3>Latest Export</h3>
+        <table class="cp-table">
+            <tbody>
+                <tr><th>Report Id</th><td class="cp-mono">@_latest.ReportId</td></tr>
+                <tr><th>File</th><td>@_latest.FileName (@FormatBytes(_latest.FileSizeBytes))</td></tr>
+                <tr><th>Saved to</th><td class="cp-mono">@_latest.FilePath</td></tr>
+                <tr><th>Generated</th><td class="cp-mono">@_latest.GeneratedAtUtc.ToString("yyyy-MM-dd HH:mm:ss") UTC</td></tr>
+                <tr><th>Charts</th><td>@_latest.ChartCount of @_latest.ChartsAvailable produced (cap @_latest.ChartCap)</td></tr>
+                <tr><th>Window</th><td>@_latest.FromUtc.ToString("yyyy-MM-dd") → @_latest.ToUtc.ToString("yyyy-MM-dd")</td></tr>
+                <tr><th>Filters</th><td>Category: @(_latest.ProductCategory ?? "—") · Abandonment: @(_latest.AbandonmentType ?? "—")</td></tr>
+                <tr><th>Download</th><td>
+                    <button type="button" class="cp-button-primary"
+                            @onclick="() => DownloadAsync(_latest)"
+                            disabled="@_downloading">
+                        @(_downloadingId == _latest.ReportId ? "Downloading…" : "Download PDF")
+                    </button>
+                    <div class="cp-mono cp-muted" style="margin-top: 4px;">@_latest.DownloadUrl</div>
+                </td></tr>
+            </tbody>
+        </table>
+        @if (_latest.ChartsTruncated)
+        {
+            <div class="cp-error">
+                <strong>Warning:</strong> @_latest.Warning
+            </div>
+        }
+    </div>
+}
+
+<div class="cp-merch-edit" style="margin-top: 16px;">
+    <h3>Recent Exports (this session)</h3>
+    @if (_history.Count == 0)
+    {
+        <div class="cp-muted">No exports yet in this session.</div>
+    }
+    else
+    {
+        <table class="cp-table">
+            <thead>
+                <tr><th>Generated</th><th>Window</th><th>Filters</th><th>Charts</th><th>Size</th><th>Download</th></tr>
+            </thead>
+            <tbody>
+                @foreach (var r in _history.AsEnumerable().Reverse())
+                {
+                    <tr>
+                        <td class="cp-mono">@r.GeneratedAtUtc.ToString("HH:mm:ss")</td>
+                        <td>@r.FromUtc.ToString("yyyy-MM-dd") → @r.ToUtc.ToString("yyyy-MM-dd")</td>
+                        <td>
+                            @(r.ProductCategory ?? "—") · @(r.AbandonmentType ?? "—")
+                        </td>
+                        <td>@r.ChartCount/@r.ChartsAvailable @(r.ChartsTruncated ? "⚠" : "")</td>
+                        <td>@FormatBytes(r.FileSizeBytes)</td>
+                        <td>
+                            <button type="button" class="cp-link"
+                                    @onclick="() => DownloadAsync(r)"
+                                    disabled="@_downloading">
+                                @(_downloadingId == r.ReportId ? "…" : "PDF")
+                            </button>
+                        </td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+    }
+</div>
+
+@code {
+    private readonly ReportExportRequest _filter = new()
+    {
+        From = DateTime.UtcNow.Date.AddDays(-30),
+        To = DateTime.UtcNow.Date
+    };
+
+    private (int Min, int Max) _estimate;
+    private bool _busy;
+    private string? _error;
+    private ReportExportResponse? _latest;
+    private readonly List<ReportExportResponse> _history = new();
+    private bool _downloading;
+    private Guid? _downloadingId;
+
+    protected override void OnInitialized()
+    {
+        _estimate = ReportClient.EstimateChartCount(_filter);
+    }
+
+    protected override void OnParametersSet()
+    {
+        _estimate = ReportClient.EstimateChartCount(_filter);
+    }
+
+    private async Task ExportAsync(ReportExportRequest filter)
+    {
+        _busy = true; _error = null;
+        try
+        {
+            var result = await Client.ExportAsync(filter);
+            if (result.IsSuccess && result.Value is not null)
+            {
+                _latest = result.Value;
+                _history.Add(result.Value);
+                if (_history.Count > 25) _history.RemoveAt(0);
+            }
+            else
+            {
+                _error = $"Export failed: {result.ErrorBody}";
+            }
+        }
+        catch (Exception ex) { _error = ex.Message; }
+        finally
+        {
+            _busy = false;
+            _estimate = ReportClient.EstimateChartCount(_filter);
+        }
+    }
+
+    // The download endpoint is [Authorize]; the browser does NOT attach the
+    // SPA's Bearer JWT to a plain <a href> navigation. We fetch the PDF here
+    // with auth, then hand the bytes to a JS Blob/save helper. Without this
+    // the link route 401s and the reviewer sees "PDF doesn't work."
+    private async Task DownloadAsync(ReportExportResponse r)
+    {
+        if (_downloading) return;
+        _downloading = true;
+        _downloadingId = r.ReportId;
+        _error = null;
+        try
+        {
+            var result = await Client.DownloadPdfAsync(r.ReportId);
+            if (!result.IsSuccess || result.Value is null)
+            {
+                _error = $"PDF download failed: HTTP {(int)result.StatusCode} {result.ErrorBody}";
+                return;
+            }
+            var b64 = Convert.ToBase64String(result.Value);
+            await JS.InvokeAsync<bool>(
+                "cartpulseDownloadFile",
+                r.FileName,
+                "application/pdf",
+                b64);
+        }
+        catch (Exception ex)
+        {
+            _error = $"PDF download failed: {ex.Message}";
+        }
+        finally
+        {
+            _downloading = false;
+            _downloadingId = null;
+            StateHasChanged();
+        }
+    }
+
+    private static string FormatBytes(long bytes)
+    {
+        if (bytes < 1024) return $"{bytes} B";
+        if (bytes < 1024 * 1024) return $"{bytes / 1024d:F1} KB";
+        return $"{bytes / (1024d * 1024d):F2} MB";
+    }
+}

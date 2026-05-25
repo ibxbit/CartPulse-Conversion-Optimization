@@ -1,0 +1,307 @@
+@page "/coupons/new"
+@page "/coupons/{Id:guid}"
+@attribute [Microsoft.AspNetCore.Authorization.Authorize]
+@using Microsoft.AspNetCore.Components.Authorization
+@using Microsoft.AspNetCore.Components.Forms
+@using CartPulse.Client.Services
+@using CartPulse.Shared.Dtos.Coupons
+@using CartPulse.Shared.Dtos.Merchandising
+@using CartPulse.Shared.Enums
+@inject CouponClient Client
+@inject CampaignClient Campaigns
+@inject NavigationManager Nav
+@inject AuthenticationStateProvider AuthStateProvider
+
+<PageTitle>CartPulse — Coupon Editor</PageTitle>
+
+<h1 class="cp-page-title">@(IsNew ? "New Coupon" : $"Edit: {_form.Code}")</h1>
+
+@if (!string.IsNullOrEmpty(_error)) { <div class="cp-error">@_error</div> }
+@if (!string.IsNullOrEmpty(_status)) { <div class="cp-status">@_status</div> }
+
+<div class="cp-merch-grid cp-merch-grid-wide">
+    <div class="cp-merch-edit">
+        <EditForm Model="@_form" OnValidSubmit="SaveAsync">
+            <DataAnnotationsValidator />
+
+            <div class="cp-field-row">
+                <div class="cp-field"><label>Code</label>
+                    <InputText @bind-Value="_form.Code" disabled="@(!IsNew || !_canEdit)" />
+                    <ValidationMessage For="@(() => _form.Code)" />
+                </div>
+                <div class="cp-field"><label>Type</label>
+                    <select @bind="_form.Type" disabled="@(!_canEdit)">
+                        <option value="@CouponType.DollarOff">Dollar Off ($)</option>
+                        <option value="@CouponType.PercentOff">Percent Off (%)</option>
+                    </select>
+                </div>
+                <div class="cp-field"><label>Amount</label>
+                    <InputNumber @bind-Value="_form.Amount" step="0.01" disabled="@(!_canEdit)" />
+                </div>
+            </div>
+
+            <div class="cp-field-row">
+                <div class="cp-field"><label>Campaign</label>
+                    <select @bind="_form.CampaignId" disabled="@(!_canEdit)">
+                        @foreach (var c in _campaigns)
+                        {
+                            <option value="@c.Id">@c.Name</option>
+                        }
+                    </select>
+                </div>
+                <div class="cp-field"><label>Per-visitor purchase limit (per campaign)</label>
+                    <InputNumber @bind-Value="_form.PerVisitorPurchaseLimit" min="0" disabled="@(!_canEdit)" />
+                </div>
+                <div class="cp-field"><label>Active</label>
+                    <InputCheckbox @bind-Value="_form.Active" disabled="@(!_canEdit)" />
+                </div>
+            </div>
+
+            <div class="cp-field-row">
+                <div class="cp-field"><label>Valid from (UTC)</label>
+                    <InputDate @bind-Value="_form.ValidFromUtc" disabled="@(!_canEdit)" />
+                </div>
+                <div class="cp-field"><label>Valid to (UTC)</label>
+                    <InputDate @bind-Value="_form.ValidToUtc" disabled="@(!_canEdit)" />
+                </div>
+            </div>
+
+            <div class="cp-field-row">
+                <div class="cp-field"><label>Whitelist (one visitor id per line)</label>
+                    <textarea @bind="_whitelistText" rows="4" disabled="@(!_canEdit)"></textarea>
+                </div>
+                <div class="cp-field"><label>Blacklist (one visitor id per line)</label>
+                    <textarea @bind="_blacklistText" rows="4" disabled="@(!_canEdit)"></textarea>
+                </div>
+            </div>
+            <div class="cp-callout">
+                Blacklist is evaluated <strong>first</strong> and overrides whitelist. Per-visitor purchase limit is enforced
+                per <strong>campaign</strong> across all coupons in that campaign.
+            </div>
+
+            <div class="cp-modal-buttons">
+                <button type="button" class="cp-button-secondary" @onclick="@(() => Nav.NavigateTo("coupons"))">
+                    Back to list
+                </button>
+                @if (!IsNew && _canEdit)
+                {
+                    <button type="button" class="cp-button-secondary cp-button-danger" @onclick="DeleteAsync" disabled="@_busy">
+                        Delete
+                    </button>
+                }
+                @if (_canEdit)
+                {
+                    <button type="submit" class="cp-button-primary" disabled="@_busy">
+                        @(IsNew ? "Issue Coupon" : "Save")
+                    </button>
+                }
+            </div>
+        </EditForm>
+
+        @if (!IsNew && Id.HasValue)
+        {
+            <h3 style="margin-top: 18px;">Test redemption</h3>
+            <div class="cp-field-row">
+                <div class="cp-field"><label>Visitor Id</label>
+                    <input type="text" @bind="_redeemRequest.VisitorId" />
+                </div>
+                <div class="cp-field"><label>Order Subtotal (USD)</label>
+                    <input type="number" step="0.01" @bind="_redeemRequest.OrderSubtotalUsd" />
+                </div>
+                <div class="cp-field" style="align-self: end;">
+                    <button type="button" class="cp-button-secondary" @onclick="RedeemAsync" disabled="@_busy">
+                        Redeem
+                    </button>
+                </div>
+            </div>
+            @if (_redeemResult is not null)
+            {
+                <div class="@(_redeemResult.Success ? "cp-status" : "cp-error")">
+                    <strong>@(_redeemResult.Success ? "Redeemed" : "Rejected"):</strong>
+                    @_redeemResult.Reason
+                    — applied $@_redeemResult.AmountAppliedUsd.ToString("F2")
+                    (@_redeemResult.CurrentVisitorRedemptionCount of @_redeemResult.PerVisitorPurchaseLimit per campaign)
+                </div>
+            }
+        }
+    </div>
+
+    <div class="cp-merch-edit">
+        <h3>Audit Log</h3>
+        @if (_auditLoading) { <div class="cp-muted">Loading…</div> }
+        else if (_audit.Count == 0) { <div class="cp-muted">No audit entries for this coupon.</div> }
+        else
+        {
+            <table class="cp-table">
+                <thead><tr><th>When</th><th>Actor</th><th>Action</th><th>Outcome</th></tr></thead>
+                <tbody>
+                    @foreach (var a in _audit)
+                    {
+                        <tr>
+                            <td class="cp-mono">@a.AtServerLocalFull</td>
+                            <td>@a.ActorUsername</td>
+                            <td class="cp-truncate">@a.Action</td>
+                            <td><span class="cp-tag @(a.Outcome == "Success" ? "ok" : "muted")">@a.Outcome</span></td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+            <div class="cp-muted">Timestamps in @(_audit[0].Timezone) (12-hour format).</div>
+        }
+    </div>
+</div>
+
+@code {
+    [Parameter] public Guid? Id { get; set; }
+
+    private CreateCouponRequest _form = new()
+    {
+        Code = string.Empty,
+        Type = CouponType.PercentOff,
+        Amount = 10m,
+        PerVisitorPurchaseLimit = 1,
+        ValidFromUtc = DateTime.UtcNow.Date,
+        ValidToUtc = DateTime.UtcNow.Date.AddDays(30),
+        Active = true
+    };
+
+    private string _whitelistText = string.Empty;
+    private string _blacklistText = string.Empty;
+
+    private List<CampaignResponse> _campaigns = new();
+    private List<AuditEntry> _audit = new();
+
+    private CouponRedeemRequest _redeemRequest = new() { VisitorId = "visitor-001", OrderSubtotalUsd = 100m };
+    private CouponRedeemResponse? _redeemResult;
+
+    private bool _busy;
+    private bool _auditLoading;
+    private bool _canEdit;
+    private string? _error;
+    private string? _status;
+
+    private bool IsNew => !Id.HasValue;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        var state = await AuthStateProvider.GetAuthenticationStateAsync();
+        _canEdit = state.User.IsInRole("Admin");
+
+        try { _campaigns = await Campaigns.ListCampaignsAsync(); } catch { _campaigns = new(); }
+        if (Id.HasValue)
+        {
+            await LoadAsync(Id.Value);
+        }
+        else
+        {
+            if (_campaigns.Count > 0) _form.CampaignId = _campaigns[0].Id;
+        }
+    }
+
+    private async Task LoadAsync(Guid id)
+    {
+        _error = null;
+        try
+        {
+            var coupon = await Client.GetAsync(id);
+            if (coupon is null) { _error = "Coupon not found."; return; }
+            _form = new CreateCouponRequest
+            {
+                Code = coupon.Code,
+                Type = coupon.Type,
+                Amount = coupon.Amount,
+                CampaignId = coupon.CampaignId,
+                PerVisitorPurchaseLimit = coupon.PerVisitorPurchaseLimit,
+                Whitelist = coupon.Whitelist.ToList(),
+                Blacklist = coupon.Blacklist.ToList(),
+                ValidFromUtc = coupon.ValidFromUtc,
+                ValidToUtc = coupon.ValidToUtc,
+                Active = coupon.Active
+            };
+            _whitelistText = string.Join("\n", coupon.Whitelist);
+            _blacklistText = string.Join("\n", coupon.Blacklist);
+        }
+        catch (Exception ex) { _error = ex.Message; return; }
+
+        _auditLoading = true;
+        try { _audit = await Client.GetCouponAuditAsync(id, take: 200); }
+        catch { _audit = new(); }
+        finally { _auditLoading = false; }
+    }
+
+    private async Task SaveAsync()
+    {
+        if (!_canEdit) return;
+        _form.Whitelist = ParseList(_whitelistText);
+        _form.Blacklist = ParseList(_blacklistText);
+
+        _busy = true; _error = null; _status = null;
+        try
+        {
+            if (IsNew)
+            {
+                var result = await Client.CreateAsync(_form);
+                if (result.IsSuccess && result.Value is not null)
+                {
+                    Nav.NavigateTo($"coupons/{result.Value.Id}", replace: true);
+                    return;
+                }
+                _error = result.ErrorBody;
+            }
+            else
+            {
+                var update = new UpdateCouponRequest
+                {
+                    Type = _form.Type,
+                    Amount = _form.Amount,
+                    PerVisitorPurchaseLimit = _form.PerVisitorPurchaseLimit,
+                    Whitelist = _form.Whitelist,
+                    Blacklist = _form.Blacklist,
+                    ValidFromUtc = _form.ValidFromUtc,
+                    ValidToUtc = _form.ValidToUtc,
+                    Active = _form.Active
+                };
+                var result = await Client.UpdateAsync(Id!.Value, update);
+                if (result.IsSuccess) { _status = "Saved."; await LoadAsync(Id.Value); }
+                else _error = result.ErrorBody;
+            }
+        }
+        finally { _busy = false; }
+    }
+
+    private async Task DeleteAsync()
+    {
+        if (!Id.HasValue) return;
+        _busy = true; _error = null;
+        try
+        {
+            if (await Client.DeleteAsync(Id.Value)) Nav.NavigateTo("coupons");
+            else _error = "Delete failed.";
+        }
+        finally { _busy = false; }
+    }
+
+    private async Task RedeemAsync()
+    {
+        if (string.IsNullOrEmpty(_form.Code)) return;
+        _busy = true; _error = null; _redeemResult = null;
+        try
+        {
+            var result = await Client.RedeemAsync(_form.Code, _redeemRequest);
+            _redeemResult = result.Value;
+            if (Id.HasValue) { _audit = await Client.GetCouponAuditAsync(Id.Value, take: 200); }
+        }
+        catch (Exception ex) { _error = ex.Message; }
+        finally { _busy = false; }
+    }
+
+    private static List<string> ParseList(string raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return new List<string>();
+        return raw.Split(new[] { '\n', '\r' }, StringSplitOptions.RemoveEmptyEntries)
+            .Select(s => s.Trim())
+            .Where(s => s.Length > 0)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+    }
+}

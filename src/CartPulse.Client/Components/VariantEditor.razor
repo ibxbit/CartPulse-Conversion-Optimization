@@ -1,0 +1,115 @@
+@using CartPulse.Shared.Dtos.Interventions
+
+<div class="cp-variant-editor">
+    <div class="cp-variant-toolbar">
+        <strong>A/B Variants</strong>
+        <span class="cp-muted">
+            Total weight: @TotalWeight%
+            @if (TotalWeight > 100)
+            {
+                <span class="cp-error-inline"> exceeds 100%</span>
+            }
+            else if (TotalWeight < 100 && Variants.Count > 0)
+            {
+                <span class="cp-warn-inline"> @(100 - TotalWeight)% no-show remainder</span>
+            }
+        </span>
+        @if (!ReadOnly)
+        {
+            <button type="button" class="cp-button-secondary" @onclick="AddVariant">+ Add variant</button>
+        }
+    </div>
+
+    @if (Variants.Count == 0)
+    {
+        <div class="cp-muted">No variants. Visitors will not see any A/B output for this intervention.</div>
+    }
+    else
+    {
+        <table class="cp-table">
+            <thead>
+                <tr><th>Variant Tag</th><th>Weight %</th><th>Payload</th><th></th></tr>
+            </thead>
+            <tbody>
+                @for (var i = 0; i < Variants.Count; i++)
+                {
+                    var index = i;
+                    var v = Variants[index];
+                    <tr>
+                        <td><input type="text" maxlength="8" value="@v.VariantTag" @oninput="(e) => UpdateTag(index, e)" disabled="@ReadOnly" /></td>
+                        <td><input type="number" min="0" max="100" value="@v.WeightPercent" @oninput="(e) => UpdateWeight(index, e)" disabled="@ReadOnly" style="width: 80px" /></td>
+                        <td><input type="text" value="@v.Payload" @oninput="(e) => UpdatePayload(index, e)" disabled="@ReadOnly" /></td>
+                        <td>
+                            @if (!ReadOnly)
+                            {
+                                <button type="button" class="cp-link cp-link-danger" @onclick="() => RemoveVariant(index)">Remove</button>
+                            }
+                        </td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+    }
+</div>
+
+@code {
+    [Parameter] public List<InterventionVariantInput> Variants { get; set; } = new();
+    [Parameter] public EventCallback<List<InterventionVariantInput>> VariantsChanged { get; set; }
+    [Parameter] public bool ReadOnly { get; set; }
+
+    private int TotalWeight => Variants.Sum(v => v.WeightPercent);
+
+    private async Task AddVariant()
+    {
+        var nextTag = NextTag();
+        Variants.Add(new InterventionVariantInput { VariantTag = nextTag, WeightPercent = 50, Payload = null });
+        await VariantsChanged.InvokeAsync(Variants);
+    }
+
+    private async Task RemoveVariant(int index)
+    {
+        if (index < 0 || index >= Variants.Count) return;
+        Variants.RemoveAt(index);
+        await VariantsChanged.InvokeAsync(Variants);
+    }
+
+    private async Task UpdateTag(int index, ChangeEventArgs e)
+    {
+        if (index < 0 || index >= Variants.Count) return;
+        Variants[index].VariantTag = (e.Value?.ToString() ?? "").Trim();
+        await VariantsChanged.InvokeAsync(Variants);
+    }
+
+    private async Task UpdateWeight(int index, ChangeEventArgs e)
+    {
+        if (index < 0 || index >= Variants.Count) return;
+        if (int.TryParse(e.Value?.ToString(), out var v))
+        {
+            if (v < 0) v = 0;
+            if (v > 100) v = 100;
+            Variants[index].WeightPercent = v;
+        }
+        await VariantsChanged.InvokeAsync(Variants);
+    }
+
+    private async Task UpdatePayload(int index, ChangeEventArgs e)
+    {
+        if (index < 0 || index >= Variants.Count) return;
+        var raw = e.Value?.ToString();
+        Variants[index].Payload = string.IsNullOrWhiteSpace(raw) ? null : raw;
+        await VariantsChanged.InvokeAsync(Variants);
+    }
+
+    private string NextTag()
+    {
+        for (var c = 'A'; c <= 'Z'; c++)
+        {
+            var candidate = c.ToString();
+            if (!Variants.Any(v => string.Equals(v.VariantTag, candidate, StringComparison.OrdinalIgnoreCase)))
+            {
+                return candidate;
+            }
+        }
+        return $"V{Variants.Count + 1}";
+    }
+}

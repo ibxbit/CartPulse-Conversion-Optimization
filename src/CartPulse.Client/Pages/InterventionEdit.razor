@@ -1,0 +1,432 @@
+@page "/interventions/new"
+@page "/interventions/{Id:guid}"
+@attribute [Microsoft.AspNetCore.Authorization.Authorize]
+@using Microsoft.AspNetCore.Components.Authorization
+@using Microsoft.AspNetCore.Components.Forms
+@using CartPulse.Client.Components
+@using CartPulse.Client.Services
+@using CartPulse.Shared.Dtos.Canary
+@using CartPulse.Shared.Dtos.Interventions
+@using CartPulse.Shared.Enums
+@inject InterventionClient Client
+@inject NavigationManager Nav
+@inject AuthenticationStateProvider AuthStateProvider
+
+<PageTitle>CartPulse — Intervention Editor</PageTitle>
+
+<h1 class="cp-page-title">@(IsNew ? "New Intervention" : $"Edit: {_form.Name}")</h1>
+
+@if (!string.IsNullOrEmpty(_error)) { <div class="cp-error">@_error</div> }
+@if (!string.IsNullOrEmpty(_status)) { <div class="cp-status">@_status</div> }
+
+<div class="cp-merch-grid cp-merch-grid-wide">
+    <div class="cp-merch-edit">
+        <EditForm Model="@_form" OnValidSubmit="SaveAsync">
+            <DataAnnotationsValidator />
+
+            <div class="cp-field-row">
+                <div class="cp-field"><label>Name</label>
+                    <InputText @bind-Value="_form.Name" disabled="@(!_canEdit)" />
+                    <ValidationMessage For="@(() => _form.Name)" />
+                </div>
+                <div class="cp-field"><label>Type</label>
+                    <select @bind="_form.Type" disabled="@(!_canEdit)">
+                        @foreach (var t in Enum.GetValues<InterventionType>())
+                        {
+                            <option value="@t">@t</option>
+                        }
+                    </select>
+                </div>
+                <div class="cp-field"><label>Active</label>
+                    <InputCheckbox @bind-Value="_form.Active" disabled="@(!_canEdit)" />
+                </div>
+            </div>
+
+            <div class="cp-field-row">
+                <div class="cp-field"><label>Priority (1–10)</label>
+                    <InputNumber @bind-Value="_form.Priority" min="1" max="10" disabled="@(!_canEdit)" />
+                    <ValidationMessage For="@(() => _form.Priority)" />
+                </div>
+                <div class="cp-field"><label>Cooldown hours (1–24)</label>
+                    <InputNumber @bind-Value="_form.CooldownHours" min="1" max="24" disabled="@(!_canEdit)" />
+                    <ValidationMessage For="@(() => _form.CooldownHours)" />
+                </div>
+            </div>
+
+            @if (_form.Type == InterventionType.PercentageDiscount)
+            {
+                <div class="cp-field"><label>Discount % (5–25)</label>
+                    <InputNumber @bind-Value="_form.DiscountPercent" min="5" max="25" disabled="@(!_canEdit)" />
+                    <ValidationMessage For="@(() => _form.DiscountPercent)" />
+                </div>
+            }
+            @if (_form.Type == InterventionType.FreeShippingThreshold)
+            {
+                <div class="cp-field"><label>Free shipping threshold (USD)</label>
+                    <InputNumber @bind-Value="_form.FreeShippingThresholdUsd" disabled="@(!_canEdit)" step="0.01" />
+                </div>
+            }
+            @if (_form.Type == InterventionType.CountdownOffer)
+            {
+                <div class="cp-callout">Countdown duration is fixed at 15 minutes (server-enforced).</div>
+            }
+            @if (_form.Type == InterventionType.UrgencyMessage)
+            {
+                <div class="cp-field"><label>Message Template</label>
+                    <InputTextArea @bind-Value="_form.MessageTemplate" disabled="@(!_canEdit)" />
+                </div>
+            }
+
+            <VariantEditor Variants="@_form.Variants"
+                           VariantsChanged="@(v => { _form.Variants = v; })"
+                           ReadOnly="@(!_canEdit)" />
+
+            <div class="cp-modal-buttons">
+                <button type="button" class="cp-button-secondary" @onclick="@(() => Nav.NavigateTo("interventions"))">
+                    Back to list
+                </button>
+                @if (!IsNew && _canEdit)
+                {
+                    <button type="button" class="cp-button-secondary cp-button-danger" @onclick="DeleteAsync" disabled="@_busy">
+                        Delete
+                    </button>
+                }
+                @if (_canEdit)
+                {
+                    <button type="submit" class="cp-button-primary" disabled="@_busy">
+                        @(IsNew ? "Create" : "Save")
+                    </button>
+                }
+            </div>
+        </EditForm>
+    </div>
+
+    @if (!IsNew && Id.HasValue)
+    {
+        <div class="cp-merch-edit">
+            <h3>Canary Status</h3>
+            @if (_canary is null)
+            {
+                <div class="cp-muted">No canary configured for this intervention.</div>
+                <AuthorizeView Roles="Admin">
+                    <Authorized>
+                        <button type="button" class="cp-button-secondary" @onclick="CreateCanaryAsync" disabled="@_busy">
+                            Configure Canary
+                        </button>
+                    </Authorized>
+                </AuthorizeView>
+            }
+            else
+            {
+                <div class="cp-canary-meta">
+                    <div><strong>Status:</strong>
+                        <span class="cp-tag @(_canary.IsActive ? "ok" : "muted")">@(_canary.IsActive ? "Active" : "Stopped")</span>
+                    </div>
+                    <div><strong>Cohort %:</strong> @_canary.Percentage</div>
+                    <div><strong>Success threshold:</strong> @(_canary.SuccessThreshold * 100m).ToString("F0")%</div>
+                </div>
+
+                <AuthorizeView Roles="Admin">
+                    <Authorized>
+                        <div class="cp-field-row">
+                            <div class="cp-field"><label>Cohort percentage (0–100)</label>
+                                <input type="number" min="0" max="100" @bind="_canaryPercentage" />
+                            </div>
+                            <div class="cp-field" style="align-self: end;">
+                                <button type="button" class="cp-button-secondary" @onclick="ApplyPercentageAsync" disabled="@_busy">Apply</button>
+                            </div>
+                        </div>
+
+                        <div class="cp-modal-buttons">
+                            @if (_canary.IsActive)
+                            {
+                                <button type="button" class="cp-button-secondary" @onclick="StopCanaryAsync" disabled="@_busy">Stop</button>
+                            }
+                            else
+                            {
+                                <button type="button" class="cp-button-secondary" @onclick="StartCanaryAsync" disabled="@_busy">Start</button>
+                            }
+                            <button type="button" class="cp-button-secondary" @onclick="EvaluateCanaryAsync" disabled="@_busy">Evaluate Now</button>
+                        </div>
+                    </Authorized>
+                </AuthorizeView>
+
+                @if (_lastEvaluation is not null)
+                {
+                    <div class="cp-canary-eval">
+                        <strong>Last evaluation:</strong> @_lastEvaluation.CanarySamples samples,
+                        @_lastEvaluation.Successes successes,
+                        rate @((_lastEvaluation.SuccessRate * 100m).ToString("F1"))%
+                        @(_lastEvaluation.BelowThreshold ? " (BELOW threshold)" : "")
+                        @(_lastEvaluation.RollbackTriggered ? " — rollback triggered" : "")
+                    </div>
+                }
+            }
+
+            <h3 style="margin-top: 18px;">Trigger / Preview</h3>
+            <AuthorizeView Roles="Admin">
+                <Authorized>
+                    <div class="cp-field-row">
+                        <div class="cp-field"><label>Visitor Id</label>
+                            <input type="text" @bind="_previewVisitorId" />
+                        </div>
+                        <div class="cp-field" style="align-self: end;">
+                            <button type="button" class="cp-button-secondary" @onclick="PreviewAsync" disabled="@_busy">Preview</button>
+                        </div>
+                    </div>
+                </Authorized>
+            </AuthorizeView>
+
+            @if (_recentTriggers.Count == 0)
+            {
+                <div class="cp-muted">No previews recorded in this session yet.</div>
+            }
+            else
+            {
+                <table class="cp-table">
+                    <thead><tr><th>Visitor</th><th>Status</th><th>Variant</th><th>Detail</th></tr></thead>
+                    <tbody>
+                        @foreach (var t in _recentTriggers.AsEnumerable().Reverse())
+                        {
+                            <tr>
+                                <td class="cp-mono">@t.Visitor</td>
+                                <td>@t.Response.Status</td>
+                                <td>@(t.Response.VariantTag ?? "—")</td>
+                                <td class="cp-truncate">@(t.Response.CooldownUntilUtc.HasValue ? $"cooldown until {t.Response.CooldownUntilUtc:HH:mm:ss}" : t.Response.Payload)</td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            }
+        </div>
+    }
+</div>
+
+@code {
+    [Parameter] public Guid? Id { get; set; }
+
+    private CreateInterventionRequest _form = new()
+    {
+        Name = string.Empty,
+        Type = InterventionType.UrgencyMessage,
+        Priority = 5,
+        CooldownHours = 1,
+        Active = true,
+        Variants = new List<InterventionVariantInput>()
+    };
+
+    private CanaryConfigResponse? _canary;
+    private CanaryEvaluationResponse? _lastEvaluation;
+    private int _canaryPercentage;
+
+    private string _previewVisitorId = "visitor-001";
+    private List<(string Visitor, InterventionPreviewResponse Response)> _recentTriggers = new();
+
+    private bool _busy;
+    private bool _canEdit;
+    private string? _error;
+    private string? _status;
+
+    private bool IsNew => !Id.HasValue;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        var state = await AuthStateProvider.GetAuthenticationStateAsync();
+        _canEdit = state.User.IsInRole("Admin");
+
+        if (Id.HasValue)
+        {
+            await LoadAsync(Id.Value);
+        }
+        else
+        {
+            _form = new CreateInterventionRequest
+            {
+                Name = string.Empty,
+                Type = InterventionType.UrgencyMessage,
+                Priority = 5,
+                CooldownHours = 1,
+                Active = true,
+                Variants = new List<InterventionVariantInput>()
+            };
+        }
+    }
+
+    private async Task LoadAsync(Guid id)
+    {
+        _error = null;
+        try
+        {
+            var item = await Client.GetAsync(id);
+            if (item is null) { _error = "Intervention not found."; return; }
+            _form = new CreateInterventionRequest
+            {
+                Name = item.Name,
+                Type = item.Type,
+                Priority = item.Priority,
+                CooldownHours = item.CooldownHours,
+                DiscountPercent = item.DiscountPercent,
+                FreeShippingThresholdUsd = item.FreeShippingThresholdUsd,
+                CountdownMinutes = item.CountdownMinutes,
+                MessageTemplate = item.MessageTemplate,
+                Active = item.Active,
+                Variants = item.Variants.Select(v => new InterventionVariantInput
+                {
+                    VariantTag = v.VariantTag,
+                    WeightPercent = v.WeightPercent,
+                    Payload = v.Payload
+                }).ToList()
+            };
+            _canary = await Client.GetCanaryForInterventionAsync(id);
+            _canaryPercentage = _canary?.Percentage ?? 0;
+        }
+        catch (Exception ex) { _error = ex.Message; }
+    }
+
+    private async Task SaveAsync()
+    {
+        if (!_canEdit) return;
+        _busy = true; _error = null; _status = null;
+        try
+        {
+            if (IsNew)
+            {
+                var result = await Client.CreateAsync(_form);
+                if (result.IsSuccess && result.Value is not null)
+                {
+                    Nav.NavigateTo($"interventions/{result.Value.Id}", replace: true);
+                    return;
+                }
+                _error = result.ErrorBody;
+            }
+            else
+            {
+                var update = new UpdateInterventionRequest
+                {
+                    Name = _form.Name,
+                    Type = _form.Type,
+                    Priority = _form.Priority,
+                    CooldownHours = _form.CooldownHours,
+                    DiscountPercent = _form.DiscountPercent,
+                    FreeShippingThresholdUsd = _form.FreeShippingThresholdUsd,
+                    CountdownMinutes = _form.CountdownMinutes,
+                    MessageTemplate = _form.MessageTemplate,
+                    Active = _form.Active,
+                    Variants = _form.Variants
+                };
+                var result = await Client.UpdateAsync(Id!.Value, update);
+                if (result.IsSuccess) { _status = "Saved."; await LoadAsync(Id.Value); }
+                else _error = result.ErrorBody;
+            }
+        }
+        finally { _busy = false; }
+    }
+
+    private async Task DeleteAsync()
+    {
+        if (!Id.HasValue) return;
+        _busy = true; _error = null;
+        try
+        {
+            if (await Client.DeleteAsync(Id.Value))
+            {
+                Nav.NavigateTo("interventions");
+            }
+            else { _error = "Delete failed."; }
+        }
+        finally { _busy = false; }
+    }
+
+    private async Task CreateCanaryAsync()
+    {
+        if (!Id.HasValue) return;
+        _busy = true; _error = null;
+        try
+        {
+            var result = await Client.CreateCanaryAsync(new CreateCanaryConfigRequest
+            {
+                EntityType = InterventionClient.EntityType,
+                EntityId = Id.Value.ToString(),
+                Percentage = 10,
+                SuccessThreshold = 0.5m,
+                IsActive = false
+            });
+            if (result.IsSuccess) { _canary = result.Value; _canaryPercentage = _canary!.Percentage; }
+            else _error = result.ErrorBody;
+        }
+        finally { _busy = false; }
+    }
+
+    private async Task StartCanaryAsync()
+    {
+        if (_canary is null) return;
+        _busy = true; _error = null;
+        try
+        {
+            var result = await Client.StartCanaryAsync(_canary.Id);
+            if (result.IsSuccess) _canary = result.Value;
+            else _error = result.ErrorBody;
+        }
+        finally { _busy = false; }
+    }
+
+    private async Task StopCanaryAsync()
+    {
+        if (_canary is null) return;
+        _busy = true; _error = null;
+        try
+        {
+            var result = await Client.StopCanaryAsync(_canary.Id);
+            if (result.IsSuccess) _canary = result.Value;
+            else _error = result.ErrorBody;
+        }
+        finally { _busy = false; }
+    }
+
+    private async Task ApplyPercentageAsync()
+    {
+        if (_canary is null) return;
+        _busy = true; _error = null;
+        try
+        {
+            var result = await Client.SetCanaryPercentageAsync(_canary.Id, Math.Clamp(_canaryPercentage, 0, 100));
+            if (result.IsSuccess) _canary = result.Value;
+            else _error = result.ErrorBody;
+        }
+        finally { _busy = false; }
+    }
+
+    private async Task EvaluateCanaryAsync()
+    {
+        if (_canary is null) return;
+        _busy = true; _error = null;
+        try
+        {
+            var result = await Client.EvaluateCanaryAsync(_canary.Id);
+            if (result.IsSuccess) _lastEvaluation = result.Value;
+            else _error = result.ErrorBody;
+        }
+        finally { _busy = false; }
+    }
+
+    private async Task PreviewAsync()
+    {
+        if (!Id.HasValue) return;
+        _busy = true; _error = null;
+        try
+        {
+            var result = await Client.PreviewAsync(Id.Value, new InterventionPreviewRequest
+            {
+                VisitorId = _previewVisitorId,
+                RecordTrigger = true
+            });
+            if (result.IsSuccess && result.Value is not null)
+            {
+                _recentTriggers.Add((_previewVisitorId, result.Value));
+                if (_recentTriggers.Count > 10) _recentTriggers.RemoveAt(0);
+            }
+            else _error = result.ErrorBody;
+        }
+        finally { _busy = false; }
+    }
+}

@@ -1,0 +1,109 @@
+@using CartPulse.Client.Services
+@inject ApiClient Api
+
+@if (_visible)
+{
+    <div class="cp-modal-backdrop" @onclick="CancelAsync">
+        <div class="cp-modal" role="dialog" aria-modal="true" @onclick:stopPropagation="true">
+            <h3>@Title</h3>
+            <p>@Description</p>
+
+            <div class="cp-modal-meta">
+                <div><strong>Action:</strong> @ActionSignature</div>
+                @if (_token is not null)
+                {
+                    <div><strong>Token expires:</strong> @_token.ExpiresUtc.ToLocalTime().ToString("HH:mm:ss")</div>
+                }
+            </div>
+
+            @if (!string.IsNullOrEmpty(_error))
+            {
+                <div class="cp-error">@_error</div>
+            }
+
+            <div class="cp-modal-buttons">
+                <button type="button" class="cp-button-secondary" @onclick="CancelAsync" disabled="@_busy">
+                    Cancel
+                </button>
+                <button type="button" class="cp-button-primary cp-button-danger" @onclick="ConfirmAsync" disabled="@_busy">
+                    @(_busy ? "Working..." : ConfirmLabel)
+                </button>
+            </div>
+        </div>
+    </div>
+}
+
+@code {
+    [Parameter] public string Title { get; set; } = "Confirm critical operation";
+    [Parameter] public string Description { get; set; } = "This action cannot be undone.";
+    [Parameter] public string ActionSignature { get; set; } = string.Empty;
+    [Parameter] public string ConfirmLabel { get; set; } = "Confirm";
+
+    /// <summary>
+    /// Invoked when the user confirms. Receives a confirmation token to attach
+    /// (via <see cref="ApiClient.ConfirmationHeader"/>) to the privileged request.
+    /// </summary>
+    [Parameter] public EventCallback<string> OnConfirmed { get; set; }
+
+    [Parameter] public EventCallback OnCancelled { get; set; }
+
+    private bool _visible;
+    private bool _busy;
+    private string? _error;
+    private ConfirmationToken? _token;
+
+    public void Show()
+    {
+        _visible = true;
+        _error = null;
+        _token = null;
+        StateHasChanged();
+    }
+
+    public Task HideAsync() => CancelAsync();
+
+    private async Task ConfirmAsync()
+    {
+        if (string.IsNullOrWhiteSpace(ActionSignature))
+        {
+            _error = "ActionSignature is required.";
+            return;
+        }
+
+        _busy = true;
+        _error = null;
+        try
+        {
+            _token = await Api.RequestConfirmationAsync(ActionSignature);
+            if (_token is null)
+            {
+                _error = "Failed to obtain confirmation token from server.";
+                return;
+            }
+            _visible = false;
+            await OnConfirmed.InvokeAsync(_token.Token);
+        }
+        catch (Exception ex)
+        {
+            _error = $"Error: {ex.Message}";
+        }
+        finally
+        {
+            _busy = false;
+            StateHasChanged();
+        }
+    }
+
+    private async Task CancelAsync()
+    {
+        if (_busy) return;
+        if (_token is not null)
+        {
+            try { await Api.CancelConfirmationAsync(_token.Token); } catch { /* swallow */ }
+        }
+        _visible = false;
+        _token = null;
+        StateHasChanged();
+        await OnCancelled.InvokeAsync();
+    }
+}

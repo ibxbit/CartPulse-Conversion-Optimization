@@ -1,0 +1,171 @@
+@page "/admin/users"
+@attribute [Microsoft.AspNetCore.Authorization.Authorize(Roles = "Admin")]
+@using Microsoft.AspNetCore.Components.Forms
+@using CartPulse.Client.Services
+@using CartPulse.Shared.Dtos.Users
+@using CartPulse.Shared.Enums
+@inject AdminClient Client
+
+<PageTitle>CartPulse — Users</PageTitle>
+
+<h1 class="cp-page-title">User Management</h1>
+
+<div class="cp-merch-toolbar">
+    <span><strong>@_users.Count</strong> of @MaxUsers active accounts</span>
+    @if (AtCap)
+    {
+        <span class="cp-tag muted">cap reached — deactivate a user before adding more</span>
+    }
+    <button type="button" class="cp-button-secondary" @onclick="LoadAsync" disabled="@_loading">
+        @(_loading ? "Loading…" : "Refresh")
+    </button>
+</div>
+
+@if (!string.IsNullOrEmpty(_error)) { <div class="cp-error">@_error</div> }
+@if (!string.IsNullOrEmpty(_status)) { <div class="cp-status">@_status</div> }
+
+<table class="cp-table">
+    <thead>
+        <tr><th>Username</th><th>Role</th><th>Active</th><th>Failed</th><th>Locked Until</th><th>Last Login</th><th></th></tr>
+    </thead>
+    <tbody>
+        @foreach (var u in _users.OrderBy(x => x.Username))
+        {
+            <tr>
+                <td><strong>@u.Username</strong></td>
+                <td>
+                    <select value="@u.Role" @onchange="(e) => UpdateRoleAsync(u.Id, e)">
+                        @foreach (var r in Enum.GetValues<UserRole>())
+                        {
+                            <option value="@r">@r</option>
+                        }
+                    </select>
+                </td>
+                <td>@(u.IsActive ? "yes" : "no")</td>
+                <td>@u.FailedLoginCount</td>
+                <td class="cp-mono">@(u.LockedUntilUtc?.ToString("yyyy-MM-dd HH:mm:ss") ?? "—")</td>
+                <td class="cp-mono">@(u.LastLoginUtc?.ToString("yyyy-MM-dd HH:mm:ss") ?? "—")</td>
+                <td>
+                    <button type="button" class="cp-link" @onclick="() => StartReset(u)">Reset password</button>
+                    @if (u.IsActive)
+                    {
+                        <button type="button" class="cp-link cp-link-danger" @onclick="() => DeactivateAsync(u.Id)">Deactivate</button>
+                    }
+                </td>
+            </tr>
+        }
+        @if (_users.Count == 0) { <tr><td colspan="7" class="cp-muted">No users.</td></tr> }
+    </tbody>
+</table>
+
+<h3>Add user</h3>
+<EditForm Model="@_newUser" OnValidSubmit="CreateAsync">
+    <DataAnnotationsValidator />
+    <div class="cp-field-row">
+        <div class="cp-field"><label>Username</label><InputText @bind-Value="_newUser.Username" disabled="@AtCap" /></div>
+        <div class="cp-field"><label>Password (≥ 8 chars)</label><InputText type="password" @bind-Value="_newUser.Password" disabled="@AtCap" /></div>
+        <div class="cp-field"><label>Role</label>
+            <select @bind="_newUser.Role" disabled="@AtCap">
+                @foreach (var r in Enum.GetValues<UserRole>()) { <option value="@r">@r</option> }
+            </select>
+        </div>
+    </div>
+    <button type="submit" class="cp-button-primary" disabled="@(_busy || AtCap)">
+        @(AtCap ? "Cap reached" : "Add user")
+    </button>
+</EditForm>
+
+@if (_resetTarget is not null)
+{
+    <div class="cp-modal-backdrop" @onclick="CancelReset">
+        <div class="cp-modal" @onclick:stopPropagation="true">
+            <h3>Reset password for @_resetTarget.Username</h3>
+            <div class="cp-field"><label>New password (≥ 8 chars)</label><input type="password" @bind="_resetPassword" /></div>
+            <div class="cp-modal-buttons">
+                <button type="button" class="cp-button-secondary" @onclick="CancelReset">Cancel</button>
+                <button type="button" class="cp-button-primary" @onclick="ConfirmResetAsync" disabled="@_busy">Reset</button>
+            </div>
+        </div>
+    </div>
+}
+
+@code {
+    private const int MaxUsers = 50;
+
+    private List<UserResponse> _users = new();
+    private CreateUserRequest _newUser = new() { Role = UserRole.Analyst };
+    private UserResponse? _resetTarget;
+    private string _resetPassword = string.Empty;
+
+    private bool _loading;
+    private bool _busy;
+    private string? _error;
+    private string? _status;
+
+    private bool AtCap => _users.Count(u => u.IsActive) >= MaxUsers;
+
+    protected override Task OnInitializedAsync() => LoadAsync();
+
+    private async Task LoadAsync()
+    {
+        _loading = true; _error = null; _status = null;
+        try { _users = await Client.ListUsersAsync(); }
+        catch (Exception ex) { _error = ex.Message; }
+        finally { _loading = false; }
+    }
+
+    private async Task CreateAsync()
+    {
+        if (AtCap) { _error = $"Maximum {MaxUsers} active users reached."; return; }
+        _busy = true; _error = null; _status = null;
+        try
+        {
+            var result = await Client.CreateUserAsync(_newUser);
+            if (result.IsSuccess) { _status = $"User {_newUser.Username} created."; _newUser = new() { Role = UserRole.Analyst }; await LoadAsync(); }
+            else { _error = result.ErrorBody; }
+        }
+        finally { _busy = false; }
+    }
+
+    private async Task UpdateRoleAsync(Guid id, ChangeEventArgs e)
+    {
+        if (!Enum.TryParse<UserRole>(e.Value?.ToString(), out var role)) return;
+        _busy = true; _error = null;
+        try
+        {
+            var result = await Client.UpdateRoleAsync(id, role);
+            if (result.IsSuccess) { _status = "Role updated."; await LoadAsync(); }
+            else { _error = result.ErrorBody; }
+        }
+        finally { _busy = false; }
+    }
+
+    private async Task DeactivateAsync(Guid id)
+    {
+        _busy = true; _error = null;
+        try
+        {
+            var result = await Client.DeactivateUserAsync(id);
+            if (result.IsSuccess) { _status = "User deactivated."; await LoadAsync(); }
+            else { _error = result.ErrorBody; }
+        }
+        finally { _busy = false; }
+    }
+
+    private void StartReset(UserResponse user) { _resetTarget = user; _resetPassword = string.Empty; }
+    private void CancelReset() { _resetTarget = null; _resetPassword = string.Empty; }
+
+    private async Task ConfirmResetAsync()
+    {
+        if (_resetTarget is null) return;
+        if (_resetPassword.Length < 8) { _error = "Password must be ≥ 8 chars."; return; }
+        _busy = true; _error = null;
+        try
+        {
+            var result = await Client.ResetPasswordAsync(_resetTarget.Id, _resetPassword);
+            if (result.IsSuccess) { _status = $"Password reset for {_resetTarget.Username}."; CancelReset(); await LoadAsync(); }
+            else { _error = result.ErrorBody; }
+        }
+        finally { _busy = false; }
+    }
+}

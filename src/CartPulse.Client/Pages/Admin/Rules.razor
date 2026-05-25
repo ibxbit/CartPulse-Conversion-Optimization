@@ -1,0 +1,159 @@
+@page "/admin/rules"
+@attribute [Microsoft.AspNetCore.Authorization.Authorize(Roles = "Admin")]
+@using Microsoft.AspNetCore.Components.Forms
+@using CartPulse.Client.Services
+@using CartPulse.Shared.Dtos.Rules
+@using CartPulse.Shared.Enums
+@inject AdminClient Client
+
+<PageTitle>CartPulse — Abandonment Rules</PageTitle>
+
+<h1 class="cp-page-title">Abandonment Rules</h1>
+
+<div class="cp-merch-toolbar">
+    <span><strong>@_activeCount</strong> of @MaxActive active rules across @(Enum.GetValues<AbandonmentCategory>().Length) categories</span>
+    @if (AtCap) { <span class="cp-tag muted">cap reached — disable a rule before adding more</span> }
+    <button type="button" class="cp-button-secondary" @onclick="LoadAsync" disabled="@_loading">Refresh</button>
+</div>
+
+@if (!string.IsNullOrEmpty(_error)) { <div class="cp-error">@_error</div> }
+@if (!string.IsNullOrEmpty(_status)) { <div class="cp-status">@_status</div> }
+
+@foreach (var category in (AbandonmentCategory[])Enum.GetValues(typeof(AbandonmentCategory)))
+{
+    var rules = _rules.Where(r => r.Category == category).OrderBy(r => r.Name).ToList();
+    <h3>@category <span class="cp-muted">(@rules.Count)</span></h3>
+    <table class="cp-table">
+        <thead>
+            <tr><th>Name</th><th>Cart &gt;</th><th>Idle &gt;</th><th>Page Scope</th><th>Operator</th><th>Active</th><th></th></tr>
+        </thead>
+        <tbody>
+            @foreach (var r in rules)
+            {
+                <tr>
+                    <td><strong>@r.Name</strong></td>
+                    <td>@(r.CartValueThreshold.HasValue ? $"${r.CartValueThreshold:F2}" : "—")</td>
+                    <td>@(r.IdleSecondsThreshold.HasValue ? $"{r.IdleSecondsThreshold}s" : "—")</td>
+                    <td>@(r.PageScope ?? "any")</td>
+                    <td>@r.Operator</td>
+                    <td>@(r.Active ? "yes" : "no")</td>
+                    <td>
+                        <button type="button" class="cp-link" @onclick="() => ToggleAsync(r)">@(r.Active ? "Disable" : "Enable")</button>
+                        <button type="button" class="cp-link cp-link-danger" @onclick="() => DeleteAsync(r.Id)">Delete</button>
+                    </td>
+                </tr>
+            }
+            @if (rules.Count == 0) { <tr><td colspan="7" class="cp-muted">No rules in this category.</td></tr> }
+        </tbody>
+    </table>
+}
+
+<h3>New rule</h3>
+<EditForm Model="@_newRule" OnValidSubmit="CreateAsync">
+    <DataAnnotationsValidator />
+    <div class="cp-field-row">
+        <div class="cp-field"><label>Name</label><InputText @bind-Value="_newRule.Name" disabled="@AtCap" /></div>
+        <div class="cp-field"><label>Category</label>
+            <select @bind="_newRule.Category" disabled="@AtCap">
+                @foreach (var c in (AbandonmentCategory[])Enum.GetValues(typeof(AbandonmentCategory))) { <option value="@c">@c</option> }
+            </select>
+        </div>
+        <div class="cp-field"><label>Operator</label>
+            <select @bind="_newRule.Operator" disabled="@AtCap">
+                <option value="AND">AND</option>
+                <option value="OR">OR</option>
+            </select>
+        </div>
+        <div class="cp-field"><label>Active</label><InputCheckbox @bind-Value="_newRule.Active" /></div>
+    </div>
+    <div class="cp-field-row">
+        <div class="cp-field"><label>Cart value &gt; (USD, optional)</label>
+            <InputNumber @bind-Value="_newRule.CartValueThreshold" step="0.01" disabled="@AtCap" />
+        </div>
+        <div class="cp-field"><label>Idle seconds &gt; (optional)</label>
+            <InputNumber @bind-Value="_newRule.IdleSecondsThreshold" disabled="@AtCap" />
+        </div>
+        <div class="cp-field"><label>Page scope (optional)</label><InputText @bind-Value="_newRule.PageScope" disabled="@AtCap" /></div>
+    </div>
+    <button type="submit" class="cp-button-primary" disabled="@(_busy || AtCap)">
+        @(AtCap ? "Cap reached" : "Create rule")
+    </button>
+</EditForm>
+
+@code {
+    private const int MaxActive = 30;
+
+    private List<RuleResponse> _rules = new();
+    private CreateRuleRequest _newRule = NewRule();
+    private bool _loading;
+    private bool _busy;
+    private string? _error;
+    private string? _status;
+
+    private int _activeCount => _rules.Count(r => r.Active);
+    private bool AtCap => _activeCount >= MaxActive;
+
+    protected override Task OnInitializedAsync() => LoadAsync();
+
+    private async Task LoadAsync()
+    {
+        _loading = true; _error = null; _status = null;
+        try { _rules = await Client.ListRulesAsync(); }
+        catch (Exception ex) { _error = ex.Message; }
+        finally { _loading = false; }
+    }
+
+    private async Task CreateAsync()
+    {
+        if (AtCap && _newRule.Active) { _error = $"Maximum {MaxActive} active rules reached."; return; }
+        _busy = true; _error = null; _status = null;
+        try
+        {
+            var result = await Client.CreateRuleAsync(_newRule);
+            if (result.IsSuccess) { _status = "Rule created."; _newRule = NewRule(); await LoadAsync(); }
+            else { _error = result.ErrorBody; }
+        }
+        finally { _busy = false; }
+    }
+
+    private async Task ToggleAsync(RuleResponse r)
+    {
+        _busy = true; _error = null;
+        try
+        {
+            var update = new UpdateRuleRequest
+            {
+                Name = r.Name,
+                Category = r.Category,
+                CartValueThreshold = r.CartValueThreshold,
+                IdleSecondsThreshold = r.IdleSecondsThreshold,
+                PageScope = r.PageScope,
+                Operator = r.Operator,
+                Active = !r.Active
+            };
+            var result = await Client.UpdateRuleAsync(r.Id, update);
+            if (result.IsSuccess) { _status = "Rule updated."; await LoadAsync(); }
+            else { _error = result.ErrorBody; }
+        }
+        finally { _busy = false; }
+    }
+
+    private async Task DeleteAsync(Guid id)
+    {
+        _busy = true; _error = null;
+        try
+        {
+            if (await Client.DeleteRuleAsync(id)) { _status = "Rule deleted."; await LoadAsync(); }
+            else { _error = "Delete failed."; }
+        }
+        finally { _busy = false; }
+    }
+
+    private static CreateRuleRequest NewRule() => new()
+    {
+        Name = string.Empty,
+        Category = AbandonmentCategory.PriceSensitivity,
+        Operator = "AND",
+        Active = true
+    };
+}

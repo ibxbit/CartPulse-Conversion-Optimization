@@ -1,0 +1,124 @@
+@page "/storefront/preview"
+@attribute [Microsoft.AspNetCore.Authorization.Authorize]
+@using CartPulse.Client.Services
+@using CartPulse.Shared.Dtos.Merchandising
+@inject CampaignClient Client
+
+<PageTitle>CartPulse — Storefront Preview</PageTitle>
+
+<h1 class="cp-page-title">Storefront Preview</h1>
+
+<div class="cp-merch-toolbar">
+    <label>Channel
+        <input type="text" @bind="_channel" placeholder="e.g. homepage" />
+    </label>
+    <label>Visitor Id (optional)
+        <input type="text" @bind="_visitorId" placeholder="cold-start fallback if empty" />
+    </label>
+    <button type="button" class="cp-button-primary" @onclick="LoadAsync" disabled="@(_loading || string.IsNullOrWhiteSpace(_channel))">
+        @(_loading ? "Loading…" : "Preview")
+    </button>
+</div>
+
+@if (!string.IsNullOrEmpty(_error)) { <div class="cp-error">@_error</div> }
+
+@if (_preview is not null)
+{
+    <div class="cp-preview-meta">
+        <strong>Channel:</strong> @_preview.Channel &nbsp;
+        <strong>Generated:</strong> @_preview.GeneratedAtUtc.ToString("yyyy-MM-dd HH:mm:ss") UTC
+    </div>
+
+    <h3>Slots</h3>
+    @if (_preview.Slots.Count == 0) { <div class="cp-muted">No active slots.</div> }
+    else
+    {
+        <table class="cp-table">
+            <thead><tr><th>Slot Key</th><th>Position</th><th>Product</th><th>Price</th></tr></thead>
+            <tbody>
+                @foreach (var s in _preview.Slots)
+                {
+                    <tr>
+                        <td>@s.SlotKey</td>
+                        <td>@s.Position</td>
+                        <td>@(s.ProductSku ?? "—") <span class="cp-muted">@s.ProductName</span></td>
+                        <td>@(s.PriceUsd.HasValue ? $"${s.PriceUsd:F2}" : "—")</td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+    }
+
+    <h3>Active flash sales</h3>
+    @if (_preview.ActiveFlashSales.Count == 0) { <div class="cp-muted">No active flash sales.</div> }
+    else
+    {
+        <table class="cp-table">
+            <thead><tr><th>Product</th><th>Reserved</th><th>Sale Price</th><th>Ends UTC</th></tr></thead>
+            <tbody>
+                @foreach (var f in _preview.ActiveFlashSales)
+                {
+                    <tr>
+                        <td>@f.ProductSku <span class="cp-muted">@f.ProductName</span></td>
+                        <td>@f.ReservedStockQuantity</td>
+                        <td>$@f.SalePriceUsd.ToString("F2")</td>
+                        <td class="cp-mono">@f.EndUtc.ToString("yyyy-MM-dd HH:mm")</td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+    }
+
+    <h3>Ad placements</h3>
+    @if (_preview.Ads.Count == 0) { <div class="cp-muted">No active ads.</div> }
+    else
+    {
+        <ul class="cp-list cp-list-compact">
+            @foreach (var ad in _preview.Ads)
+            {
+                <li><strong>@ad.PlacementKey</strong>: @ad.Creative <a href="@ad.TargetUrl" target="_blank">@ad.TargetUrl</a></li>
+            }
+        </ul>
+    }
+
+    <h3>Featured products</h3>
+    @if (_preview.FeaturedProducts.Count == 0) { <div class="cp-muted">No featured products.</div> }
+    else
+    {
+        <table class="cp-table">
+            <thead><tr><th>SKU</th><th>Name</th><th>Category</th><th>Price</th><th>Sort</th></tr></thead>
+            <tbody>
+                @foreach (var p in _preview.FeaturedProducts)
+                {
+                    <tr>
+                        <td>@p.Sku</td>
+                        <td>@p.Name</td>
+                        <td>@p.Category</td>
+                        <td>$@p.PriceUsd.ToString("F2")</td>
+                        <td>@p.SortPriority @p.SortDirection</td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+    }
+}
+
+@code {
+    private string _channel = "homepage";
+    private string _visitorId = string.Empty;
+    private bool _loading;
+    private string? _error;
+    private StorefrontPreviewResponse? _preview;
+
+    private async Task LoadAsync()
+    {
+        _loading = true; _error = null;
+        try
+        {
+            _preview = await Client.GetPreviewAsync(_channel, string.IsNullOrWhiteSpace(_visitorId) ? null : _visitorId);
+            if (_preview is null) _error = "Preview returned no data.";
+        }
+        catch (Exception ex) { _error = ex.Message; }
+        finally { _loading = false; }
+    }
+}

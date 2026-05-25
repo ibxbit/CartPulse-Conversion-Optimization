@@ -1,0 +1,73 @@
+@using System.Globalization
+@using CartPulse.Shared.Dtos.Dashboard
+
+<div class="cp-chart-card">
+    <h3 class="cp-chart-title">Session Heatmap (24h)</h3>
+    @if (Data is null)
+    {
+        <div class="cp-chart-empty">No heatmap data.</div>
+    }
+    else
+    {
+        <div class="cp-heatmap-meta">
+            <span><strong>Date:</strong> @Data.Date</span>
+            <span><strong>Timezone:</strong> @Data.Timezone</span>
+            <span><strong>Total:</strong> @Data.TotalSessions sessions</span>
+        </div>
+
+        <svg viewBox="0 0 @ViewBoxWidth @ViewBoxHeight" class="cp-svg-chart" role="img" aria-label="24-hour session heatmap">
+            @{ var max = MaxCount(); }
+            @for (var hour = 0; hour < 24; hour++)
+            {
+                var count = hour < Data.Buckets.Count ? Data.Buckets[hour].SessionCount : 0;
+                var intensity = max == 0 ? 0d : (double)count / max;
+                var x = hour * (CellWidth + Gap);
+                var fill = HeatColor(intensity);
+                <g>
+                    <rect x="@x" y="0" width="@CellWidth" height="@CellHeight" rx="3" fill="@fill">
+                        <title>@hour.ToString("D2", CultureInfo.InvariantCulture):00 — @count sessions</title>
+                    </rect>
+                    <text x="@(x + CellWidth / 2)" y="@(CellHeight + 14)" class="cp-svg-tick">@hour.ToString("D2", CultureInfo.InvariantCulture)</text>
+                    @if (count > 0)
+                    {
+                        <g>
+                            <text x="@(x + CellWidth / 2)" y="@(CellHeight / 2 + 4)" class="cp-svg-cell-label">@count</text>
+                        </g>
+                    }
+                </g>
+            }
+        </svg>
+    }
+</div>
+
+@code {
+    private const int CellWidth = 22;
+    private const int CellHeight = 36;
+    private const int Gap = 2;
+    private const int ViewBoxWidth = 24 * (CellWidth + Gap);
+    private const int ViewBoxHeight = CellHeight + 22;
+
+    [Parameter] public HeatmapResponse? Data { get; set; }
+
+    private int MaxCount()
+    {
+        if (Data is null) return 0;
+        var max = 0;
+        foreach (var b in Data.Buckets)
+        {
+            if (b.SessionCount > max) max = b.SessionCount;
+        }
+        return max;
+    }
+
+    private static string HeatColor(double intensity)
+    {
+        if (intensity <= 0) return "#eef2fb";
+        // Linear blend from light blue (#dbe4f7) → deep blue (#1c3fa3)
+        var clamped = Math.Min(1d, Math.Max(0d, intensity));
+        var r = (int)Math.Round(0xdb + (0x1c - 0xdb) * clamped);
+        var g = (int)Math.Round(0xe4 + (0x3f - 0xe4) * clamped);
+        var b = (int)Math.Round(0xf7 + (0xa3 - 0xf7) * clamped);
+        return $"#{r:x2}{g:x2}{b:x2}";
+    }
+}

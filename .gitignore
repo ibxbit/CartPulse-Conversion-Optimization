@@ -1,0 +1,207 @@
+# =============================================================================
+# CartPulse — repository .gitignore
+#
+# The runtime is fully Docker-contained (.NET SDK + Python + pip + nuget all
+# live inside the test image). Anything below is build output, secrets, IDE
+# state, OS junk, or other artifacts that must NEVER reach the remote.
+#
+# IMPORTANT — leading-slash anchoring:
+#   Generic directory names like `reports/`, `coverage/`, `out/`, `publish/`,
+#   `packages/`, `logs/`, `tmp/`, `secrets/` are anchored with a leading slash
+#   so they only match at the repo root. Without the anchor, gitignore would
+#   also match source directories at any depth on case-insensitive
+#   filesystems — e.g. `reports/` would silently drop the real
+#   `repo/src/CartPulse.Shared/Dtos/Reports/` source folder, which is exactly
+#   the kind of bug that broke a prior evaluator build.
+# =============================================================================
+
+# -----------------------------------------------------------------------------
+# Secrets — credential-handling contract:
+#   * `repo/.env.example` — the ONLY committed env file; documents every
+#     dev-only default value.
+#   * `repo/.env`         — gitignored. Operators create it once per clone
+#     with `cp repo/.env.example repo/.env` so Docker Compose has values
+#     to substitute into `${VAR}` references at the host level. It MUST
+#     NOT be pushed.
+#   * In-container `.env` — both Dockerfiles (`Dockerfile.api`,
+#     `Dockerfile.tests`) bake `repo/.env.example` into the image as
+#     `.env`, so the container always has a baseline regardless of host
+#     state.
+#   * `repo/.env.local`, `repo/.env.production`, any other `.env.*` —
+#     gitignored. Developer- or environment-specific overrides MUST NOT
+#     reach the remote.
+# -----------------------------------------------------------------------------
+.env.*
+*.env
+!.env.example
+!*.env.example
+/secrets/
+secrets.*
+
+# -----------------------------------------------------------------------------
+# .NET build output (bin/ and obj/ MUST stay unanchored — they exist per
+# project and must be ignored at every depth).
+# -----------------------------------------------------------------------------
+bin/
+obj/
+/out/
+/publish/
+*.user
+*.suo
+*.userprefs
+*.userosscache
+*.sln.docstates
+*.binlog
+*.pdb
+*.dll
+*.exe
+*.cache
+*.swp
+*.lock.json
+project.lock.json
+project.fragment.lock.json
+**/.vs/
+**/.idea/
+**/Properties/launchSettings.json
+
+# C# language-server / devkit cache (one `<project>.csproj.lscache` per
+# csproj). Not caught by the `*.cache` pattern above because the final
+# extension is `.lscache`, not `.cache` — gitignore globs match the
+# *literal* trailing extension.
+*.lscache
+
+# Restored NuGet packages (root-only — never match a source folder named
+# `packages/`).
+/packages/
+*.nupkg
+*.snupkg
+
+# Build/test temp output (these glob patterns are intentionally narrow:
+# `[Tt]est[Rr]esult*` only matches TestResult / TestResults / TestResultX,
+# `[Cc]overage*` only matches Coverage / coverage / coverageXYZ — none
+# collide with any real source path).
+/[Tt]est[Rr]esult*/
+/[Cc]overage*/
+*.cobertura.xml
+*.opencover.xml
+*.coverage
+*.coveragexml
+coverage.json
+coverlet.runsettings
+
+# Generated PDF reports the API writes at runtime (root-only — must NOT
+# match `repo/src/CartPulse.Shared/Dtos/Reports/`, which holds the
+# ReportExport DTOs).
+/reports/
+*.pdf
+
+# -----------------------------------------------------------------------------
+# SQLite databases (any *.db file in the working tree is a stray local copy;
+# the canonical DB lives in a Docker volume).
+# -----------------------------------------------------------------------------
+*.db
+*.db-journal
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+
+# -----------------------------------------------------------------------------
+# Blazor / front-end build artifacts
+# -----------------------------------------------------------------------------
+**/wwwroot/_framework/
+**/wwwroot/_content/
+
+# -----------------------------------------------------------------------------
+# Python / pytest
+# -----------------------------------------------------------------------------
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.tox/
+.nox/
+.coverage
+.coverage.*
+/htmlcov/
+.cache/
+.python-version
+.venv/
+venv/
+/env/
+/ENV/
+.eggs/
+*.egg-info/
+*.egg
+
+# -----------------------------------------------------------------------------
+# IDE / editor state
+# -----------------------------------------------------------------------------
+.vscode/
+!.vscode/settings.json
+!.vscode/launch.json
+.idea/
+*.swp
+*.swo
+*~
+.history/
+
+# JetBrains Rider
+.idea/**/workspace.xml
+.idea/**/tasks.xml
+.idea/**/shelf
+*.DotSettings.user
+
+# AI-assistant workspace state (per-developer Claude Code / Cursor /
+# Continue / similar). These directories carry conversation transcripts,
+# tool-permission grants, and other personal session data — never push.
+.claude/
+.cursor/
+.continue/
+.aider*
+
+# -----------------------------------------------------------------------------
+# OS junk
+# -----------------------------------------------------------------------------
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+Thumbs.db
+Thumbs.db:encryptable
+ehthumbs.db
+ehthumbs_vista.db
+Desktop.ini
+$RECYCLE.BIN/
+
+# -----------------------------------------------------------------------------
+# Logs / runtime debris (root-anchored — must NOT match an in-source
+# `Logs/`, `Tmp/` etc. folder if one is ever added.)
+# -----------------------------------------------------------------------------
+*.log
+/logs/
+/.tmp/
+/tmp/
+*.tmp
+*.bak
+*.orig
+cartpulse-api.log
+cartpulse-tests.log
+
+# -----------------------------------------------------------------------------
+# Docker / Compose ephemera
+# -----------------------------------------------------------------------------
+/.docker/
+docker-compose.override.yml
+docker-compose.*.local.yml
+
+# Local build caches (BuildKit, Compose state)
+/.buildx-cache/
+
+# -----------------------------------------------------------------------------
+# Misc
+# -----------------------------------------------------------------------------
+node_modules/
+*.tsbuildinfo
+.eslintcache
+.parcel-cache/

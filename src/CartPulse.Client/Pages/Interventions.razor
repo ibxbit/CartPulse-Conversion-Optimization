@@ -1,0 +1,94 @@
+@page "/interventions"
+@attribute [Microsoft.AspNetCore.Authorization.Authorize]
+@using Microsoft.AspNetCore.Components.Authorization
+@using CartPulse.Client.Services
+@using CartPulse.Shared.Dtos.Interventions
+@using CartPulse.Shared.Enums
+@inject InterventionClient Client
+@inject NavigationManager Nav
+
+<PageTitle>CartPulse — Interventions</PageTitle>
+
+<h1 class="cp-page-title">Intervention Workbench</h1>
+
+<div class="cp-merch-toolbar">
+    <label>Type
+        <select @bind="_typeFilter">
+            <option value="">All types</option>
+            @foreach (var t in Enum.GetValues<InterventionType>())
+            {
+                <option value="@t">@t</option>
+            }
+        </select>
+    </label>
+    <label>
+        <input type="checkbox" @bind="_activeOnly" /> Active only
+    </label>
+    <button type="button" class="cp-button-secondary" @onclick="LoadAsync" disabled="@_loading">
+        @(_loading ? "Loading…" : "Refresh")
+    </button>
+    <AuthorizeView Roles="Admin">
+        <Authorized>
+            <button type="button" class="cp-button-primary" @onclick="@(() => Nav.NavigateTo("interventions/new"))">
+                + New Intervention
+            </button>
+        </Authorized>
+    </AuthorizeView>
+</div>
+
+@if (!string.IsNullOrEmpty(_error)) { <div class="cp-error">@_error</div> }
+
+<table class="cp-table">
+    <thead>
+        <tr>
+            <th>Name</th>
+            <th>Type</th>
+            <th>Priority</th>
+            <th>Cooldown (h)</th>
+            <th>Variants</th>
+            <th>Active</th>
+            <th>Updated</th>
+            <th></th>
+        </tr>
+    </thead>
+    <tbody>
+        @foreach (var i in _items.OrderByDescending(x => x.Priority).ThenBy(x => x.Name))
+        {
+            <tr>
+                <td><strong>@i.Name</strong></td>
+                <td>@i.Type</td>
+                <td>@i.Priority</td>
+                <td>@i.CooldownHours</td>
+                <td>@i.Variants.Count</td>
+                <td>@(i.Active ? "yes" : "no")</td>
+                <td class="cp-mono">@i.UpdatedAtUtc.ToString("yyyy-MM-dd HH:mm")</td>
+                <td>
+                    <a href="interventions/@i.Id">View</a>
+                </td>
+            </tr>
+        }
+        @if (_items.Count == 0) { <tr><td colspan="8" class="cp-muted">No interventions yet.</td></tr> }
+    </tbody>
+</table>
+
+@code {
+    private List<InterventionResponse> _items = new();
+    private string _typeFilter = string.Empty;
+    private bool _activeOnly = false;
+    private bool _loading;
+    private string? _error;
+
+    protected override Task OnInitializedAsync() => LoadAsync();
+
+    private async Task LoadAsync()
+    {
+        _loading = true; _error = null;
+        try
+        {
+            InterventionType? type = Enum.TryParse<InterventionType>(_typeFilter, out var t) ? t : null;
+            _items = await Client.ListAsync(type, _activeOnly ? true : null);
+        }
+        catch (Exception ex) { _error = ex.Message; }
+        finally { _loading = false; }
+    }
+}

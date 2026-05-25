@@ -1,0 +1,154 @@
+@page "/login"
+@attribute [Microsoft.AspNetCore.Authorization.AllowAnonymous]
+@using System.Net
+@using System.Text.Json
+@using Microsoft.AspNetCore.Components
+@using Microsoft.AspNetCore.Components.Forms
+@using Microsoft.AspNetCore.Components.Routing
+@using Microsoft.AspNetCore.Components.Web
+@using Microsoft.AspNetCore.Components.WebAssembly.Http
+@using Microsoft.AspNetCore.WebUtilities
+@using CartPulse.Client.Auth
+@using CartPulse.Client.Services
+@using CartPulse.Shared.Dtos.Auth
+@inject ApiClient Api
+@inject JwtAuthenticationStateProvider AuthState
+@inject NavigationManager Navigation
+
+<PageTitle>CartPulse — Sign In</PageTitle>
+
+<div class="cp-login-shell">
+    <div class="cp-login-card">
+        <h1>CartPulse</h1>
+        <p class="cp-login-sub">Conversion Optimization Platform</p>
+
+        <EditForm Model="@_model" OnValidSubmit="HandleSubmitAsync">
+            <DataAnnotationsValidator />
+            <div class="cp-field">
+                <label for="username">Username</label>
+                <InputText id="username" @bind-Value="_model.Username" autocomplete="username" disabled="@_busy" />
+                <ValidationMessage For="@(() => _model.Username)" />
+            </div>
+
+            <div class="cp-field">
+                <label for="password">Password</label>
+                <InputText id="password" type="password" @bind-Value="_model.Password" autocomplete="current-password" disabled="@_busy" />
+                <ValidationMessage For="@(() => _model.Password)" />
+            </div>
+
+            <button type="submit" class="cp-button-primary" disabled="@_busy">
+                @(_busy ? "Signing in..." : "Sign In")
+            </button>
+        </EditForm>
+
+        @if (!string.IsNullOrEmpty(_errorMessage))
+        {
+            <div class="cp-error">@_errorMessage</div>
+        }
+
+        @if (_lockoutSecondsRemaining > 0)
+        {
+            <div class="cp-lockout">
+                Account locked. Retry in <strong>@_lockoutSecondsRemaining</strong> second@(_lockoutSecondsRemaining == 1 ? "" : "s").
+            </div>
+        }
+    </div>
+</div>
+
+@code {
+    private readonly LoginRequest _model = new();
+    private bool _busy;
+    private string? _errorMessage;
+    private int _lockoutSecondsRemaining;
+    private CancellationTokenSource? _lockoutCts;
+    private string? _returnUrl;
+
+    protected override void OnInitialized()
+    {
+        var uri = Navigation.ToAbsoluteUri(Navigation.Uri);
+        if (QueryHelpers.ParseQuery(uri.Query).TryGetValue("return", out var ret))
+        {
+            _returnUrl = ret.ToString();
+        }
+    }
+
+    private async Task HandleSubmitAsync()
+    {
+        if (_lockoutSecondsRemaining > 0) return;
+
+        _errorMessage = null;
+        _busy = true;
+        try
+        {
+            var result = await Api.LoginAsync(_model);
+            if (result.IsSuccess && result.Value is not null)
+            {
+                await AuthState.SignInAsync(result.Value.Token);
+                Navigation.NavigateTo(string.IsNullOrEmpty(_returnUrl) ? "/" : _returnUrl, replace: true);
+                return;
+            }
+
+            if (result.StatusCode == (HttpStatusCode)423)
+            {
+                StartLockoutCountdown(ParseLockoutSeconds(result.ErrorBody));
+                _errorMessage = "Account is locked due to repeated failed attempts.";
+            }
+            else
+            {
+                _errorMessage = "Invalid username or password.";
+            }
+        }
+        catch (Exception ex)
+        {
+            _errorMessage = $"Sign-in failed: {ex.Message}";
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private static int ParseLockoutSeconds(string? errorBody)
+    {
+        if (string.IsNullOrWhiteSpace(errorBody)) return 60;
+        try
+        {
+            using var doc = JsonDocument.Parse(errorBody);
+            if (doc.RootElement.TryGetProperty("remainingSeconds", out var seconds)
+                && seconds.ValueKind == JsonValueKind.Number)
+            {
+                return Math.Max(1, seconds.GetInt32());
+            }
+        }
+        catch (JsonException) { }
+        return 60;
+    }
+
+    private void StartLockoutCountdown(int seconds)
+    {
+        _lockoutCts?.Cancel();
+        _lockoutCts = new CancellationTokenSource();
+        _lockoutSecondsRemaining = seconds;
+        var token = _lockoutCts.Token;
+
+        _ = InvokeAsync(async () =>
+        {
+            try
+            {
+                while (_lockoutSecondsRemaining > 0 && !token.IsCancellationRequested)
+                {
+                    await Task.Delay(1000, token);
+                    _lockoutSecondsRemaining--;
+                    StateHasChanged();
+                }
+            }
+            catch (TaskCanceledException) { }
+        });
+    }
+
+    public void Dispose()
+    {
+        _lockoutCts?.Cancel();
+        _lockoutCts?.Dispose();
+    }
+}

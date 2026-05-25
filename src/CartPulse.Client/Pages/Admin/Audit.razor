@@ -1,0 +1,98 @@
+@page "/admin/audit"
+@attribute [Microsoft.AspNetCore.Authorization.Authorize(Roles = "Admin")]
+@using CartPulse.Client.Services
+@inject AdminClient Client
+
+<PageTitle>CartPulse — Audit Log</PageTitle>
+
+<h1 class="cp-page-title">Audit Log</h1>
+
+<div class="cp-merch-toolbar">
+    <label>From <input type="datetime-local" @bind="_from" /></label>
+    <label>To <input type="datetime-local" @bind="_to" /></label>
+    <label>User <input type="text" @bind="_user" placeholder="(any)" /></label>
+    <label>Resource <input type="text" @bind="_resource" placeholder="(any)" /></label>
+    <label>Take
+        <input type="number" min="1" max="500" @bind="_take" style="width: 80px" />
+    </label>
+    <button type="button" class="cp-button-primary" @onclick="LoadAsync" disabled="@_loading">
+        @(_loading ? "Loading…" : "Search")
+    </button>
+</div>
+
+@if (!string.IsNullOrEmpty(_error)) { <div class="cp-error">@_error</div> }
+
+@if (_response is not null)
+{
+    <div class="cp-preview-meta">
+        @_response.Items.Count entries returned (page size @_response.PageSize).
+        Timestamps in @_response.Timezone (@_response.TimeFormat).
+    </div>
+}
+
+<table class="cp-table">
+    <thead>
+        <tr><th>When</th><th>Actor</th><th>Action</th><th>Resource</th><th>Outcome</th><th>Details</th></tr>
+    </thead>
+    <tbody>
+        @if (_response is null || _response.Items.Count == 0)
+        {
+            <tr><td colspan="6" class="cp-muted">No audit entries match the current filters.</td></tr>
+        }
+        else
+        {
+            foreach (var entry in _response.Items)
+            {
+                <tr>
+                    <td class="cp-mono">@entry.AtServerLocalFull</td>
+                    <td>@entry.ActorUsername</td>
+                    <td class="cp-truncate">@entry.Action</td>
+                    <td>
+                        @entry.ResourceType
+                        @if (!string.IsNullOrEmpty(entry.ResourceId)) { <span class="cp-muted">— @entry.ResourceId.Substring(0, Math.Min(8, entry.ResourceId.Length))</span> }
+                    </td>
+                    <td><span class="cp-tag @OutcomeClass(entry.Outcome)">@entry.Outcome</span></td>
+                    <td class="cp-truncate">@entry.Details</td>
+                </tr>
+            }
+        }
+    </tbody>
+</table>
+
+@code {
+    private DateTime? _from;
+    private DateTime? _to;
+    private string _user = string.Empty;
+    private string _resource = string.Empty;
+    private int _take = 100;
+
+    private bool _loading;
+    private string? _error;
+    private AdminClient.AuditQueryResponse? _response;
+
+    protected override Task OnInitializedAsync() => LoadAsync();
+
+    private async Task LoadAsync()
+    {
+        _loading = true; _error = null;
+        try
+        {
+            _response = await Client.QueryAuditAsync(
+                _from,
+                _to,
+                string.IsNullOrWhiteSpace(_user) ? null : _user,
+                string.IsNullOrWhiteSpace(_resource) ? null : _resource,
+                _take);
+        }
+        catch (Exception ex) { _error = ex.Message; }
+        finally { _loading = false; }
+    }
+
+    private static string OutcomeClass(string outcome) => outcome switch
+    {
+        "Success" => "ok",
+        "Denied" => "muted",
+        "Cancelled" => "muted",
+        _ => "muted"
+    };
+}

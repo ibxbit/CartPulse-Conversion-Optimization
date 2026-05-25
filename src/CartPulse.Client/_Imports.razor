@@ -1,0 +1,36 @@
+@* Project-level Razor usings.
+   Without this file the .razor compiler emits RZ10012 warnings for
+   built-in components like <PageTitle>, <NavLink>, <AuthorizeView>, etc.
+   and renders them as raw HTML at runtime — which is what triggered
+   the SPA's "An unhandled error has occurred" splash at page load. *@
+
+@using System.Net.Http
+@using System.Net.Http.Json
+@using Microsoft.AspNetCore.Components.Authorization
+@using Microsoft.AspNetCore.Components.Forms
+@using Microsoft.AspNetCore.Components.Routing
+@using Microsoft.AspNetCore.Components.Web
+@using Microsoft.AspNetCore.Components.Web.Virtualization
+@using Microsoft.AspNetCore.Components.WebAssembly.Http
+@using Microsoft.JSInterop
+@using CartPulse.Client
+@using CartPulse.Client.Auth
+@using CartPulse.Client.Components
+@using CartPulse.Client.Components.Charts
+@using CartPulse.Client.Layout
+@using CartPulse.Client.Pages
+@using CartPulse.Client.Services
+@using CartPulse.Shared.Dtos.Auth
+@using CartPulse.Shared.Dtos.Coupons
+@using CartPulse.Shared.Dtos.Dashboard
+@using CartPulse.Shared.Dtos.Interventions
+@using CartPulse.Shared.Dtos.Merchandising
+@using CartPulse.Shared.Dtos.Notifications
+@using CartPulse.Shared.Dtos.Products
+@using CartPulse.Shared.Dtos.Reports
+@using CartPulse.Shared.Dtos.Rules
+@using CartPulse.Shared.Dtos.Sessions
+@using CartPulse.Shared.Dtos.Users
+@using CartPulse.Shared.Dtos.Versions
+@using CartPulse.Shared.Dtos.Canary
+@using CartPulse.Shared.Enums

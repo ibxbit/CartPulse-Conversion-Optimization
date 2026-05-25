@@ -1,0 +1,114 @@
+@page "/coupons"
+@attribute [Microsoft.AspNetCore.Authorization.Authorize]
+@using Microsoft.AspNetCore.Components.Authorization
+@using CartPulse.Client.Services
+@using CartPulse.Shared.Dtos.Coupons
+@using CartPulse.Shared.Dtos.Merchandising
+@using CartPulse.Shared.Enums
+@inject CouponClient Client
+@inject CampaignClient Campaigns
+@inject NavigationManager Nav
+
+<PageTitle>CartPulse — Coupons</PageTitle>
+
+<h1 class="cp-page-title">Coupon Management</h1>
+
+<div class="cp-merch-toolbar">
+    <label>Campaign
+        <select @bind="_campaignFilter">
+            <option value="">All campaigns</option>
+            @foreach (var c in _campaigns)
+            {
+                <option value="@c.Id">@c.Name</option>
+            }
+        </select>
+    </label>
+    <label>
+        <input type="checkbox" @bind="_activeOnly" /> Active only
+    </label>
+    <button type="button" class="cp-button-secondary" @onclick="LoadAsync" disabled="@_loading">
+        @(_loading ? "Loading…" : "Refresh")
+    </button>
+    <AuthorizeView Roles="Admin">
+        <Authorized>
+            <button type="button" class="cp-button-primary" @onclick="@(() => Nav.NavigateTo("coupons/new"))">
+                + Issue Coupon
+            </button>
+        </Authorized>
+    </AuthorizeView>
+</div>
+
+@if (!string.IsNullOrEmpty(_error)) { <div class="cp-error">@_error</div> }
+
+<table class="cp-table">
+    <thead>
+        <tr>
+            <th>Code</th>
+            <th>Type</th>
+            <th>Amount</th>
+            <th>Campaign</th>
+            <th>Per-Visitor Limit</th>
+            <th>Redeemed</th>
+            <th>Window (UTC)</th>
+            <th>Active</th>
+            <th></th>
+        </tr>
+    </thead>
+    <tbody>
+        @foreach (var c in _items.OrderBy(x => x.Code))
+        {
+            <tr>
+                <td><span class="cp-mono">@c.Code</span></td>
+                <td>@c.Type</td>
+                <td>@FormatAmount(c)</td>
+                <td>@(_campaignNames.GetValueOrDefault(c.CampaignId) ?? c.CampaignId.ToString().Substring(0,8))</td>
+                <td>@c.PerVisitorPurchaseLimit / campaign</td>
+                <td>@c.RedemptionCount</td>
+                <td class="cp-mono">@c.ValidFromUtc.ToString("yyyy-MM-dd") → @c.ValidToUtc.ToString("yyyy-MM-dd")</td>
+                <td>@(c.Active ? "yes" : "no")</td>
+                <td><a href="coupons/@c.Id">View</a></td>
+            </tr>
+        }
+        @if (_items.Count == 0) { <tr><td colspan="9" class="cp-muted">No coupons issued yet.</td></tr> }
+    </tbody>
+</table>
+
+@code {
+    private List<CouponResponse> _items = new();
+    private List<CampaignResponse> _campaigns = new();
+    private Dictionary<Guid, string> _campaignNames = new();
+    private string _campaignFilter = string.Empty;
+    private bool _activeOnly;
+    private bool _loading;
+    private string? _error;
+
+    protected override async Task OnInitializedAsync()
+    {
+        try
+        {
+            _campaigns = await Campaigns.ListCampaignsAsync();
+            _campaignNames = _campaigns.ToDictionary(c => c.Id, c => c.Name);
+        }
+        catch { }
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        _loading = true; _error = null;
+        try
+        {
+            Guid? campaignId = Guid.TryParse(_campaignFilter, out var g) ? g : null;
+            _items = await Client.ListAsync(campaignId, _activeOnly ? true : null);
+        }
+        catch (Exception ex) { _error = ex.Message; }
+        finally { _loading = false; }
+    }
+
+    private static string FormatAmount(CouponResponse c) => c.Type switch
+    {
+        CouponType.DollarOff => $"${c.Amount:F2} off",
+        CouponType.PercentOff => $"{c.Amount:F1}% off",
+        _ => c.Amount.ToString()
+    };
+}

@@ -1,0 +1,54 @@
+@using System.Globalization
+@using CartPulse.Shared.Dtos.Dashboard
+
+@*
+    Surfaces the SAME metric the alert scanner uses to emit
+    "Cart abandonment spike: X% in last hour" notifications.
+
+    Reviewer report this addresses:
+      "I received a notification that the abandonment rate is 80% but the
+       dashboard shows 0."
+    The dashboard previously had per-product abandonment rates (a stored
+    derived field) and a funnel of stage counts — but no single global
+    KPI matching the alert text. This card fixes that.
+*@
+
+<div class="cp-chart-card cp-kpi-card @SeverityClass">
+    <h3 class="cp-chart-title">Recent Abandonment Rate</h3>
+    @if (Data is null)
+    {
+        <div class="cp-chart-empty">Loading…</div>
+    }
+    else if (Data.Samples == 0)
+    {
+        <div class="cp-kpi-big">—</div>
+        <div class="cp-kpi-sub">No sessions in the last @Data.WindowMinutes min.</div>
+        <div class="cp-kpi-meta">Alert threshold: @Data.AlertThresholdPercent.ToString("F1", CultureInfo.InvariantCulture)% over ≥ @Data.AlertMinSamples samples</div>
+    }
+    else
+    {
+        <div class="cp-kpi-big">@Data.RatePercent.ToString("F1", CultureInfo.InvariantCulture)<span class="cp-kpi-unit">%</span></div>
+        <div class="cp-kpi-sub">
+            @Data.Abandoned of @Data.Samples sessions did not reach checkout in the last @Data.WindowMinutes min.
+        </div>
+        <div class="cp-kpi-meta">
+            Alert threshold @Data.AlertThresholdPercent.ToString("F1", CultureInfo.InvariantCulture)% · samples ≥ @Data.AlertMinSamples
+            · As of @Data.AsOfUtc.ToLocalTime().ToString("HH:mm:ss")
+        </div>
+    }
+</div>
+
+@code {
+    [Parameter] public RecentAbandonmentResponse? Data { get; set; }
+
+    private string SeverityClass
+    {
+        get
+        {
+            if (Data is null || Data.Samples < Data.AlertMinSamples) return "cp-kpi-neutral";
+            return Data.RatePercent >= Data.AlertThresholdPercent
+                ? "cp-kpi-alert"
+                : "cp-kpi-ok";
+        }
+    }
+}

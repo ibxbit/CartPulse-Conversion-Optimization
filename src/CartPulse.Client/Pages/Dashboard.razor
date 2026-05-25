@@ -1,0 +1,151 @@
+@page "/"
+@page "/dashboard"
+@attribute [Microsoft.AspNetCore.Authorization.Authorize]
+@using System.Globalization
+@using CartPulse.Client.Components.Charts
+@using CartPulse.Client.Services
+@using CartPulse.Shared.Dtos.Dashboard
+@inject ApiClient Api
+@implements IDisposable
+
+<PageTitle>CartPulse — Dashboard</PageTitle>
+
+<h1 class="cp-page-title">Dashboard</h1>
+
+<div class="cp-dashboard-toolbar">
+    <div class="cp-toolbar-group">
+        <label>From <input type="date" @bind="_fromDate" max="@_toDate.ToString("yyyy-MM-dd")" /></label>
+        <label>To <input type="date" @bind="_toDate" min="@_fromDate.ToString("yyyy-MM-dd")" /></label>
+        <label>Heatmap day <input type="date" @bind="_heatmapDate" /></label>
+        <button type="button" class="cp-button-secondary" @onclick="RefreshAsync" disabled="@_loading">
+            @(_loading ? "Loading…" : "Refresh")
+        </button>
+    </div>
+    <div class="cp-toolbar-group">
+        <label>
+            <input type="checkbox" @bind="_autoRefresh" />
+            Auto-refresh
+        </label>
+        <label>
+            Interval (s)
+            <input type="number" min="10" max="600" step="5" @bind="_intervalSeconds" style="width: 70px" />
+        </label>
+        <span class="cp-muted">Last refresh: @(_lastRefreshUtc?.ToLocalTime().ToString("HH:mm:ss") ?? "—")</span>
+    </div>
+</div>
+
+@if (!string.IsNullOrEmpty(_error))
+{
+    <div class="cp-error">@_error</div>
+}
+
+<div class="cp-dashboard-grid">
+    <div class="cp-dashboard-cell cp-dashboard-cell-wide">
+        <RecentAbandonmentKpi Data="_recent" />
+    </div>
+    <div class="cp-dashboard-cell">
+        <TopAbandonedChart Items="_topAbandoned" />
+    </div>
+    <div class="cp-dashboard-cell">
+        <HourlyHeatmap Data="_heatmap" />
+    </div>
+    <div class="cp-dashboard-cell cp-dashboard-cell-wide">
+        <FunnelChart Data="_funnel" />
+    </div>
+</div>
+
+@code {
+    private DateTime _fromDate = DateTime.UtcNow.Date.AddDays(-7);
+    private DateTime _toDate = DateTime.UtcNow.Date;
+    private DateTime _heatmapDate = DateTime.UtcNow.Date;
+    private bool _autoRefresh = true;
+    private int _intervalSeconds = 60;
+    private bool _loading;
+    private string? _error;
+    private DateTime? _lastRefreshUtc;
+
+    private IReadOnlyList<TopAbandonedItem> _topAbandoned = Array.Empty<TopAbandonedItem>();
+    private HeatmapResponse? _heatmap;
+    private FunnelResponse? _funnel;
+    private RecentAbandonmentResponse? _recent;
+
+    private CancellationTokenSource? _cts;
+    private Task? _refreshLoopTask;
+
+    protected override async Task OnInitializedAsync()
+    {
+        await RefreshAsync();
+        _cts = new CancellationTokenSource();
+        _refreshLoopTask = Task.Run(() => AutoRefreshLoopAsync(_cts.Token));
+    }
+
+    private async Task AutoRefreshLoopAsync(CancellationToken token)
+    {
+        while (!token.IsCancellationRequested)
+        {
+            try
+            {
+                var delay = Math.Max(10, _intervalSeconds);
+                await Task.Delay(TimeSpan.FromSeconds(delay), token);
+            }
+            catch (TaskCanceledException) { break; }
+
+            if (!_autoRefresh) continue;
+            try
+            {
+                await RefreshAsync();
+            }
+            catch
+            {
+                // best-effort; surfaced via _error
+            }
+        }
+    }
+
+    private async Task RefreshAsync()
+    {
+        _loading = true;
+        _error = null;
+        try
+        {
+            var fromUtc = DateTime.SpecifyKind(_fromDate, DateTimeKind.Utc).ToString("o", CultureInfo.InvariantCulture);
+            var toUtc = DateTime.SpecifyKind(_toDate.AddDays(1).AddSeconds(-1), DateTimeKind.Utc).ToString("o", CultureInfo.InvariantCulture);
+            var heatmapDate = _heatmapDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+
+            var topTask = Api.GetJsonAsync<List<TopAbandonedItem>>("api/dashboard/top-abandoned?limit=10");
+            var heatTask = Api.GetJsonAsync<HeatmapResponse>($"api/dashboard/heatmap?date={heatmapDate}");
+            var funnelTask = Api.GetJsonAsync<FunnelResponse>($"api/dashboard/funnel?from={Uri.EscapeDataString(fromUtc)}&to={Uri.EscapeDataString(toUtc)}");
+            var recentTask = Api.GetJsonAsync<RecentAbandonmentResponse>("api/dashboard/recent-abandonment");
+
+            await Task.WhenAll(topTask, heatTask, funnelTask, recentTask);
+
+            if (topTask.Result.IsSuccess) _topAbandoned = (IReadOnlyList<TopAbandonedItem>?)topTask.Result.Value ?? Array.Empty<TopAbandonedItem>();
+            if (heatTask.Result.IsSuccess) _heatmap = heatTask.Result.Value;
+            if (funnelTask.Result.IsSuccess) _funnel = funnelTask.Result.Value;
+            if (recentTask.Result.IsSuccess) _recent = recentTask.Result.Value;
+
+            if (!topTask.Result.IsSuccess || !heatTask.Result.IsSuccess
+                || !funnelTask.Result.IsSuccess || !recentTask.Result.IsSuccess)
+            {
+                _error = "One or more dashboard panels failed to load.";
+            }
+
+            _lastRefreshUtc = DateTime.UtcNow;
+        }
+        catch (Exception ex)
+        {
+            _error = $"Dashboard refresh failed: {ex.Message}";
+        }
+        finally
+        {
+            _loading = false;
+            await InvokeAsync(StateHasChanged);
+        }
+    }
+
+    public void Dispose()
+    {
+        _cts?.Cancel();
+        _cts?.Dispose();
+    }
+}

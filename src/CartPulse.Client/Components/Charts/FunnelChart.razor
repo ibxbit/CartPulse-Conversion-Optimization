@@ -1,0 +1,67 @@
+@using System.Globalization
+@using CartPulse.Shared.Dtos.Dashboard
+
+<div class="cp-chart-card">
+    <h3 class="cp-chart-title">Checkout Funnel</h3>
+    @if (Data is null || Data.Stages.Count == 0)
+    {
+        <div class="cp-chart-empty">No funnel data.</div>
+    }
+    else
+    {
+        <div class="cp-funnel-meta">
+            <span><strong>Total:</strong> @Data.TotalSessions sessions</span>
+            @if (Data.FromUtc.HasValue || Data.ToUtc.HasValue)
+            {
+                <span class="cp-muted">
+                    Window: @(Data.FromUtc?.ToString("yyyy-MM-dd HH:mm") ?? "*") → @(Data.ToUtc?.ToString("yyyy-MM-dd HH:mm") ?? "*") UTC
+                </span>
+            }
+        </div>
+
+        <svg viewBox="0 0 @ViewBoxWidth @ViewBoxHeight" class="cp-svg-chart" role="img" aria-label="Five-stage checkout funnel">
+            @{
+                var max = MaxCount();
+                var topCount = Data.Stages[0].Count;
+            }
+            @for (var i = 0; i < Data.Stages.Count; i++)
+            {
+                var stage = Data.Stages[i];
+                var width = max == 0 ? 0d : (double)stage.Count / max * BarMax;
+                var conversion = topCount == 0 ? 0d : (double)stage.Count / topCount * 100d;
+                var y = i * RowHeight + TopPad;
+
+                <g>
+                    <text x="0" y="@(y + 18)" class="cp-svg-label">@stage.StageName</text>
+                    <rect x="@LabelWidth" y="@y" width="@BarMax" height="24" rx="3" class="cp-svg-track" />
+                    <rect x="@LabelWidth" y="@y" width="@width.ToString("F2", CultureInfo.InvariantCulture)" height="24" rx="3" class="cp-svg-bar-primary" />
+                    <text x="@(LabelWidth + BarMax + 8)" y="@(y + 12)" class="cp-svg-value">@stage.Count</text>
+                    <text x="@(LabelWidth + BarMax + 8)" y="@(y + 24)" class="cp-svg-tick">@conversion.ToString("F1", CultureInfo.InvariantCulture)% of top</text>
+                </g>
+            }
+        </svg>
+    }
+</div>
+
+@code {
+    private const int LabelWidth = 130;
+    private const int BarMax = 240;
+    private const int RowHeight = 32;
+    private const int TopPad = 6;
+    private const int RightPad = 110;
+    private const int ViewBoxWidth = LabelWidth + BarMax + RightPad;
+    private int ViewBoxHeight => Data is null ? 32 : Data.Stages.Count * RowHeight + TopPad + 4;
+
+    [Parameter] public FunnelResponse? Data { get; set; }
+
+    private int MaxCount()
+    {
+        if (Data is null) return 0;
+        var max = 0;
+        foreach (var s in Data.Stages)
+        {
+            if (s.Count > max) max = s.Count;
+        }
+        return max;
+    }
+}

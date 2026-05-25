@@ -1,0 +1,86 @@
+@using Microsoft.AspNetCore.Components.Forms
+@using CartPulse.Client.Services
+@using CartPulse.Shared.Dtos.Reports
+@using CartPulse.Shared.Enums
+
+<EditForm Model="@Filter" OnValidSubmit="HandleSubmit">
+    <DataAnnotationsValidator />
+
+    <div class="cp-field-row">
+        <div class="cp-field">
+            <label>From (UTC)</label>
+            <InputDate @bind-Value="Filter.From" />
+        </div>
+        <div class="cp-field">
+            <label>To (UTC)</label>
+            <InputDate @bind-Value="Filter.To" />
+        </div>
+        <div class="cp-field">
+            <label>Product Category (optional)</label>
+            <InputText @bind-Value="Filter.ProductCategory" placeholder="(all categories)" />
+        </div>
+        <div class="cp-field">
+            <label>Abandonment Type (optional)</label>
+            <select @bind="_abandonmentSelection">
+                <option value="">All</option>
+                @foreach (var c in Enum.GetValues<AbandonmentCategory>())
+                {
+                    <option value="@c">@c</option>
+                }
+            </select>
+        </div>
+    </div>
+
+    @if (!string.IsNullOrEmpty(_validationError))
+    {
+        <div class="cp-error">@_validationError</div>
+    }
+
+    <div class="cp-modal-buttons">
+        <button type="submit" class="cp-button-primary" disabled="@Busy">
+            @(Busy ? "Working…" : SubmitLabel)
+        </button>
+    </div>
+</EditForm>
+
+@code {
+    [Parameter] public ReportExportRequest Filter { get; set; } = new()
+    {
+        From = DateTime.UtcNow.Date.AddDays(-30),
+        To = DateTime.UtcNow.Date
+    };
+
+    [Parameter] public string SubmitLabel { get; set; } = "Export PDF";
+    [Parameter] public bool Busy { get; set; }
+    [Parameter] public EventCallback<ReportExportRequest> OnSubmit { get; set; }
+
+    private string _abandonmentSelection
+    {
+        get => Filter.AbandonmentType.HasValue ? Filter.AbandonmentType.Value.ToString() : string.Empty;
+        set => Filter.AbandonmentType = string.IsNullOrEmpty(value)
+            ? null
+            : Enum.Parse<AbandonmentCategory>(value);
+    }
+
+    private string? _validationError;
+
+    private async Task HandleSubmit()
+    {
+        _validationError = null;
+
+        if (Filter.To <= Filter.From)
+        {
+            _validationError = "‘To’ must be after ‘From’.";
+            return;
+        }
+
+        var span = Filter.To - Filter.From;
+        if (span > TimeSpan.FromDays(ReportClient.MaxRangeDays))
+        {
+            _validationError = $"Date range {span.TotalDays:F0} days exceeds the {ReportClient.MaxRangeDays}-day cap.";
+            return;
+        }
+
+        await OnSubmit.InvokeAsync(Filter);
+    }
+}

@@ -1,0 +1,117 @@
+@page "/admin/notifications"
+@attribute [Microsoft.AspNetCore.Authorization.Authorize(Roles = "Admin")]
+@using CartPulse.Client.Services
+@using CartPulse.Shared.Dtos.Notifications
+@inject AdminClient Client
+
+<PageTitle>CartPulse — Notifications</PageTitle>
+
+<h1 class="cp-page-title">Notifications Center</h1>
+
+<div class="cp-merch-toolbar">
+    <label>
+        <input type="checkbox" @bind="_unreadOnly" /> Unread only
+    </label>
+    <button type="button" class="cp-button-secondary" @onclick="LoadAsync" disabled="@_busy">
+        @(_busy ? "Loading…" : "Refresh")
+    </button>
+    <button type="button" class="cp-button-secondary" @onclick="MarkAllAsync" disabled="@(_busy || _data is null || _data.UnreadCount == 0)">
+        Mark all read
+    </button>
+</div>
+
+@if (!string.IsNullOrEmpty(_error)) { <div class="cp-error">@_error</div> }
+
+@if (_data is not null)
+{
+    <div class="cp-preview-meta">
+        <strong>@_data.UnreadCount</strong> unread of cap @_data.UnreadCap · returned @_data.TotalReturned.
+    </div>
+}
+
+<table class="cp-table">
+    <thead>
+        <tr><th>When</th><th>Severity</th><th>Title / Body</th><th>Category</th><th></th></tr>
+    </thead>
+    <tbody>
+        @if (_data is null || _data.Items.Count == 0)
+        {
+            <tr><td colspan="5" class="cp-muted">No notifications.</td></tr>
+        }
+        else
+        {
+            foreach (var n in _data.Items)
+            {
+                <tr class="severity-@n.Severity.ToString().ToLowerInvariant() @(n.Read ? "read" : "")">
+                    <td class="cp-mono">@n.CreatedAtServerLocal</td>
+                    <td><span class="cp-tag @SeverityClass(n.Severity.ToString())">@n.Severity</span></td>
+                    <td>
+                        <div><strong>@n.Title</strong></div>
+                        <div class="cp-muted">@n.Body</div>
+                    </td>
+                    <td>@(n.Category ?? "—")</td>
+                    <td>
+                        @if (!n.Read)
+                        {
+                            <button type="button" class="cp-link" @onclick="() => MarkOneAsync(n.Id)" disabled="@_busy">Mark read</button>
+                        }
+                        else
+                        {
+                            <span class="cp-muted">read @n.ReadAtUtc?.ToString("HH:mm:ss")</span>
+                        }
+                    </td>
+                </tr>
+            }
+        }
+    </tbody>
+</table>
+
+@code {
+    private bool _unreadOnly = true;
+    private bool _busy;
+    private string? _error;
+    private NotificationListResponse? _data;
+
+    protected override Task OnInitializedAsync() => LoadAsync();
+
+    private async Task LoadAsync()
+    {
+        _busy = true; _error = null;
+        try
+        {
+            var result = await Client.ListNotificationsAsync(_unreadOnly, take: 100);
+            if (result.IsSuccess) _data = result.Value;
+            else _error = result.ErrorBody;
+        }
+        finally { _busy = false; }
+    }
+
+    private async Task MarkOneAsync(Guid id)
+    {
+        _busy = true; _error = null;
+        try
+        {
+            await Client.MarkReadAsync(id);
+            await LoadAsync();
+        }
+        finally { _busy = false; }
+    }
+
+    private async Task MarkAllAsync()
+    {
+        _busy = true; _error = null;
+        try
+        {
+            await Client.MarkAllReadAsync();
+            await LoadAsync();
+        }
+        finally { _busy = false; }
+    }
+
+    private static string SeverityClass(string s) => s switch
+    {
+        "Critical" => "muted",
+        "Warning" => "muted",
+        _ => "ok"
+    };
+}
